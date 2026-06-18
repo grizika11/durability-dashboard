@@ -133,24 +133,51 @@ const ST={
 };
 
 // ─── SUPABASE DATA HOOKS ─────────────────────────────────────────────────────
-function useAthletes(){
+async function getOrgAthleteProfileIds(organizationId){
+  // profiles.organization_id is canonical — organization_members can be stale or
+  // over-broad under admin RLS (admins see all members in every org they admin).
+  const{data:profiles,error}=await supabase
+    .from("profiles")
+    .select("id")
+    .eq("organization_id",organizationId)
+    .eq("organization_role","user")
+    .eq("account_type","organization");
+  if(error)throw error;
+  return(profiles||[]).map(p=>p.id);
+}
+
+function useAthletes(organizationId){
   const[athletes,setAthletes]=useState(null);
   const[loading,setLoading]=useState(true);
 
   async function load(){
+    if(!organizationId){
+      setAthletes([]);
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
+      const profileIds=await getOrgAthleteProfileIds(organizationId);
+      if(!profileIds.length){
+        setAthletes([]);
+        return;
+      }
+
       const {data:profiles,error}=await supabase
         .from("profiles")
-        .select("id,first_name,last_name")
+        .select("id,first_name,last_name,organization_id")
+        .in("id",profileIds)
+        .eq("organization_id",organizationId)
         .order("first_name");
       if(error) throw error;
-      if(!profiles){setLoading(false);return;}
+      const orgProfiles=(profiles||[]).filter(p=>p.organization_id===organizationId);
+      if(!orgProfiles.length){setAthletes([]);return;}
 
       const [{data:injRows},{data:teamsData},{data:teamMembers}]=await Promise.all([
-        supabase.from("profile_injuries").select("profile_id,injuries(name)").in("profile_id",profiles.map(p=>p.id)),
+        supabase.from("profile_injuries").select("profile_id,injuries(name)").in("profile_id",profileIds),
         supabase.from("teams").select("id,name"),
-        supabase.from("team_members").select("team_id,profile_id"),
+        supabase.from("team_members").select("team_id,profile_id").in("profile_id",profileIds),
       ]);
       const injuriesByProfile={};
       (injRows||[]).forEach(r=>{
@@ -168,7 +195,7 @@ function useAthletes(){
       const {data:assessments,error:aErr}=await supabase
         .from("assessments")
         .select("id,profile_id,created_at")
-        .in("profile_id",profiles.map(p=>p.id))
+        .in("profile_id",profileIds)
         .order("created_at",{ascending:false});
       if(aErr) throw aErr;
 
@@ -193,7 +220,7 @@ function useAthletes(){
         });
       }
 
-      const transformed=profiles.map(p=>{
+      const transformed=orgProfiles.map(p=>{
         const aIds=latestPerUser[p.id]||[];
         const history=aIds.map(aId=>durByAssessment[aId]??null).filter(v=>v!=null);
         const latestScore=history.length?history[0]:null;
@@ -213,12 +240,13 @@ function useAthletes(){
       setAthletes(transformed);
     } catch(e){
       console.error("Failed to load athletes:",e.message||e);
+      setAthletes([]);
     } finally {
       setLoading(false);
     }
   }
 
-  useEffect(()=>{load();},[]);
+  useEffect(()=>{load();},[organizationId]);
 
   return {athletes,loading,reload:load};
 }
@@ -316,13 +344,218 @@ function useAthleteAssessments(athleteId){
   return {assessments,exercises,loading,reload:load};
 }
 
-function useTeams(){
+function useTeams(organizationId){
   const[teams,setTeams]=useState([]);
   useEffect(()=>{
-    supabase.from("teams").select("id,name,color").order("name")
-      .then(({data})=>setTeams(data||[]));
-  },[]);
+    if(!organizationId){setTeams([]);return;}
+    async function load(){
+      const{data:orgProfiles}=await supabase
+        .from("profiles")
+        .select("id,organization_role")
+        .eq("organization_id",organizationId);
+      const adminIds=(orgProfiles||[]).filter(p=>p.organization_role==="admin").map(p=>p.id);
+      const athleteIds=await getOrgAthleteProfileIds(organizationId);
+
+      const{data:allTeams}=await supabase.from("teams").select("id,name,color,coach_id").order("name");
+      let memberTeamIds=[];
+      if(athleteIds.length){
+        const{data:tm}=await supabase.from("team_members").select("team_id").in("profile_id",athleteIds);
+        memberTeamIds=[...new Set((tm||[]).map(m=>m.team_id))];
+      }
+      const scoped=(allTeams||[]).filter(t=>adminIds.includes(t.coach_id)||memberTeamIds.includes(t.id));
+      setTeams(scoped);
+    }
+    load();
+  },[organizationId]);
   return {teams,setTeams};
+}
+
+const PORTAL_ACCESS_MESSAGES={
+  noProfile:"No account profile found. Contact your organization administrator.",
+  notOrg:"This portal is for organization accounts only. Individual app accounts cannot sign in here.",
+  notAdmin:"This portal is for organization administrators. Athlete accounts should use the mobile app.",
+  notMember:(orgName)=>`You are not a member of ${orgName}. Please contact your administrator.`,
+};
+
+function portalDeniedMessage(result){
+  if(result.reason==="notMember")return PORTAL_ACCESS_MESSAGES.notMember(result.orgName);
+  return PORTAL_ACCESS_MESSAGES[result.reason]||"Sign in failed";
+}
+
+function useSignInOrganizations(){
+  const[orgs,setOrgs]=useState([]);
+  const[loading,setLoading]=useState(true);
+  const[error,setError]=useState(null);
+  async function load(){
+    try{
+      setLoading(true);
+      setError(null);
+      const{data,error:err}=await supabase.rpc("list_organizations_for_signin");
+      if(err)throw err;
+      setOrgs(data||[]);
+    }catch(e){
+      setError(e.message||"Failed to load organizations");
+    }finally{
+      setLoading(false);
+    }
+  }
+  useEffect(()=>{load();},[]);
+  return{orgs,loading,error,reload:load};
+}
+
+function useAuth(){
+  const[session,setSession]=useState(null);
+  const[profile,setProfile]=useState(null);
+  const[organization,setOrganization]=useState(null);
+  const[loading,setLoading]=useState(true);
+  const[portalError,setPortalError]=useState(null);
+  const loginInProgress=useRef(false);
+
+  async function verifyPortalAccess(userId,selectedOrg){
+    const{data:prof,error}=await supabase
+      .from("profiles")
+      .select("id,first_name,last_name,email,account_type,organization_id,organization_role")
+      .eq("id",userId)
+      .maybeSingle();
+    if(error)throw new Error("Failed to verify account");
+    if(!prof)return{ok:false,reason:"noProfile"};
+    if(prof.account_type!=="organization")return{ok:false,reason:"notOrg"};
+
+    const orgId=selectedOrg?.id||sessionStorage.getItem("dash_org_id")||prof.organization_id;
+    if(!orgId)return{ok:false,reason:"noProfile"};
+
+    const{data:membership,error:mErr}=await supabase
+      .from("organization_members")
+      .select("organization_id,role")
+      .eq("profile_id",userId)
+      .eq("organization_id",orgId)
+      .maybeSingle();
+    if(mErr)throw new Error("Failed to verify account");
+    if(!membership)return{ok:false,reason:"notMember",orgName:selectedOrg?.name||"this organization"};
+    if(membership.role!=="admin")return{ok:false,reason:"notAdmin"};
+
+    const orgName=selectedOrg?.name||null;
+    let org=orgName?{id:orgId,name:orgName}:null;
+    if(!org){
+      const{data}=await supabase.from("organizations").select("id,name").eq("id",orgId).maybeSingle();
+      org=data||{id:orgId,name:"Organization"};
+    }
+    return{ok:true,profile:prof,organization:org};
+  }
+
+  async function assertPortalAccess(userId,selectedOrg){
+    const result=await verifyPortalAccess(userId,selectedOrg);
+    if(!result.ok){
+      const msg=portalDeniedMessage(result);
+      setPortalError(msg);
+      await supabase.auth.signOut();
+      sessionStorage.removeItem("dash_org_id");
+      throw new Error(msg);
+    }
+    setPortalError(null);
+    if(selectedOrg?.id)sessionStorage.setItem("dash_org_id",selectedOrg.id);
+    setProfile(result.profile);
+    setOrganization(result.organization);
+    setLoading(false);
+    return result;
+  }
+
+  async function loadOrgUser(user){
+    try{
+      const savedId=sessionStorage.getItem("dash_org_id");
+      const selectedOrg=savedId?{id:savedId}:null;
+      const result=await verifyPortalAccess(user.id,selectedOrg);
+      if(!result.ok){
+        setPortalError(portalDeniedMessage(result));
+        await supabase.auth.signOut();
+        sessionStorage.removeItem("dash_org_id");
+        setSession(null);
+        setProfile(null);
+        setOrganization(null);
+        return;
+      }
+      setPortalError(null);
+      setProfile(result.profile);
+      setOrganization(result.organization);
+    }catch(e){
+      console.error("Portal access check failed:",e.message||e);
+      setPortalError(e.message||"Failed to verify account");
+      await supabase.auth.signOut();
+      sessionStorage.removeItem("dash_org_id");
+      setSession(null);
+      setProfile(null);
+      setOrganization(null);
+    }finally{
+      setLoading(false);
+    }
+  }
+
+  useEffect(()=>{
+    let mounted=true;
+    supabase.auth.getSession().then(({data:{session}})=>{
+      if(!mounted)return;
+      setSession(session);
+      if(session)loadOrgUser(session.user);
+      else setLoading(false);
+    });
+    const{data:{subscription}}=supabase.auth.onAuthStateChange((_event,session)=>{
+      if(!mounted)return;
+      setSession(session);
+      if(session){
+        if(loginInProgress.current)return;
+        setLoading(true);
+        loadOrgUser(session.user);
+      }else{setProfile(null);setOrganization(null);setLoading(false);}
+    });
+    return()=>{mounted=false;subscription.unsubscribe();};
+  },[]);
+
+  async function signIn(email,password,selectedOrg){
+    setPortalError(null);
+    if(selectedOrg?.id)sessionStorage.setItem("dash_org_id",selectedOrg.id);
+    loginInProgress.current=true;
+    try{
+      const{data,error}=await supabase.auth.signInWithPassword({email,password});
+      if(error)throw error;
+      await assertPortalAccess(data.user.id,selectedOrg);
+    }finally{
+      loginInProgress.current=false;
+    }
+  }
+
+  async function sendOtp(email){
+    setPortalError(null);
+    const{error}=await supabase.auth.signInWithOtp({
+      email:email.trim(),
+      options:{shouldCreateUser:false},
+    });
+    if(error)throw error;
+  }
+
+  async function verifyOtp(email,token,selectedOrg){
+    setPortalError(null);
+    if(selectedOrg?.id)sessionStorage.setItem("dash_org_id",selectedOrg.id);
+    loginInProgress.current=true;
+    try{
+      const{data,error}=await supabase.auth.verifyOtp({
+        email:email.trim(),
+        token:token.trim(),
+        type:"magiclink",
+      });
+      if(error)throw error;
+      await assertPortalAccess(data.user.id,selectedOrg);
+    }finally{
+      loginInProgress.current=false;
+    }
+  }
+
+  async function signOut(){
+    sessionStorage.removeItem("dash_org_id");
+    setPortalError(null);
+    await supabase.auth.signOut();
+  }
+
+  return{session,profile,organization,loading,portalError,clearPortalError:()=>setPortalError(null),signIn,sendOtp,verifyOtp,signOut};
 }
 
 function useMovements(){
@@ -703,14 +936,14 @@ function AthleteDetail({athlete,onBack}){
 }
 
 // ─── ATHLETE LIST ─────────────────────────────────────────────────────────────
-function AthleteList({onSelect,athletes:propAthletes,loading}){
+function AthleteList({onSelect,athletes:propAthletes,loading,orgScoped}){
   const[search,setSearch]=useState("");
   const[sort,setSort]=useState("name-az");
   const[teamFilter,setTeamFilter]=useState("all");
   if(loading) return(
     <div style={{display:"flex",alignItems:"center",justifyContent:"center",height:300,color:C.muted,fontSize:14}}>Loading athletes...</div>
   );
-  const athletes=(propAthletes||FALLBACK_DB.athletes).map(a=>({...a,lastSeen:dAgo(a.lastDate),status:status(a.latestScore,a.firstScore)}));
+  const athletes=(propAthletes??(orgScoped?[]:FALLBACK_DB.athletes)).map(a=>({...a,lastSeen:dAgo(a.lastDate),status:status(a.latestScore,a.firstScore)}));
   const teamNames=[...new Set(athletes.flatMap(a=>(a.teams||[]).map(t=>t.name)))].sort();
   const afterTeam=teamFilter==="all"?athletes:teamFilter==="none"?athletes.filter(a=>!a.teams?.length):athletes.filter(a=>(a.teams||[]).some(t=>t.name===teamFilter));
   const searched=afterTeam.filter(a=>`${a.first_name} ${a.last_name}`.toLowerCase().includes(search.toLowerCase()));
@@ -805,6 +1038,64 @@ function AthleteList({onSelect,athletes:propAthletes,loading}){
 }
 
 
+// ─── ORG-SCOPED DATA HELPERS ──────────────────────────────────────────────────
+function mapAthleteToMember(a){
+  return{
+    id:a.id,
+    name:`${a.first_name||""} ${a.last_name||""}`.trim()||"Unknown",
+    score:a.latestScore!=null?Math.round(a.latestScore*100):null,
+    status:status(a.latestScore,a.firstScore),
+    injuries:a.injuries||[],
+    program:null,
+    programStatus:null,
+  };
+}
+
+function buildTeamsFromOrg(teams,athletes){
+  return(teams||[]).map(t=>({
+    id:t.id,name:t.name,color:t.color||"#c8e64e",textColor:"#18181b",description:"",
+    members:(athletes||[]).filter(a=>(a.teams||[]).some(tm=>tm.id===t.id)).map(mapAthleteToMember),
+  }));
+}
+
+function buildAnalyticsFromAthletes(athletes){
+  const list=athletes||[];
+  const withScores=list.filter(a=>a.latestScore!=null);
+  const avg=withScores.length?Math.round(withScores.reduce((s,a)=>s+a.latestScore*100,0)/withScores.length):null;
+  const improving=list.filter(a=>a.latestScore!=null&&a.firstScore!=null&&a.latestScore>a.firstScore);
+  const declining=list.filter(a=>a.latestScore!=null&&a.firstScore!=null&&a.latestScore<a.firstScore);
+  const athleteScores=list.filter(a=>a.history?.length).map(a=>({
+    name:a.first_name||"?",
+    scores:a.history.map(s=>Math.round(s*100)),
+    trend:a.latestScore!=null&&a.firstScore!=null
+      ?`${Math.round((a.latestScore-a.firstScore)*100)>=0?"+":""}${Math.round((a.latestScore-a.firstScore)*100)}`
+      :"—",
+  }));
+  const injuryGroups={};
+  list.forEach(a=>{
+    (a.injuries||[]).forEach(inj=>{
+      if(!injuryGroups[inj])injuryGroups[inj]=[];
+      injuryGroups[inj].push(a.first_name);
+    });
+  });
+  const injuryHeatmap=Object.entries(injuryGroups).map(([region,names])=>({
+    region,count:names.length,athletes:names,
+    severity:names.length>=3?"high":names.length>=2?"medium":"low",
+  }));
+  const hasData=withScores.length>0||injuryHeatmap.length>0;
+  return{hasData,avg,improving,declining,athleteScores,injuryHeatmap,teamScoreTrend:[],bodyRegionTeam:[]};
+}
+
+function OrgEmptyPanel({title,subtitle}){
+  return(
+    <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:"48px 32px",textAlign:"center"}}>
+      <div style={{fontSize:16,fontWeight:700,color:C.ink,marginBottom:6}}>{title}</div>
+      <div style={{fontSize:13,color:C.sub,lineHeight:1.5,maxWidth:360,margin:"0 auto"}}>{subtitle}</div>
+    </div>
+  );
+}
+
+
 // ─── PROGRAMS DATA ────────────────────────────────────────────────────────────
 const TEAMS_DATA = [
   {
@@ -885,7 +1176,7 @@ const MOVEMENT_LIBRARY = [
 ];
 
 // ─── PROGRAMS TAB ─────────────────────────────────────────────────────────────
-function ProgramsTab({savedWorkouts,setSavedWorkouts}) {
+function ProgramsTab({savedWorkouts,setSavedWorkouts,athletes,teams,orgScoped}) {
   const [subView, setSubView] = useState("teams");
   const tabs = [
     {id:"teams",label:"Teams & Roster"},
@@ -907,8 +1198,8 @@ function ProgramsTab({savedWorkouts,setSavedWorkouts}) {
           </button>
         ))}
       </div>
-      {subView==="teams"   && <TeamsView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts}/>}
-      {subView==="builder" && <BuilderView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts}/>}
+      {subView==="teams"   && <TeamsView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped={orgScoped}/>}
+      {subView==="builder" && <BuilderView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped={orgScoped}/>}
       {subView==="library" && <LibraryView/>}
       {subView==="workout-library" && <WorkoutLibraryView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts}/>}
       {subView==="uploads" && <UploadsView/>}
@@ -917,12 +1208,15 @@ function ProgramsTab({savedWorkouts,setSavedWorkouts}) {
 }
 
 // ─── TEAMS VIEW ───────────────────────────────────────────────────────────────
-function TeamsView({savedWorkouts,setSavedWorkouts}) {
-  const [expanded,setExpanded] = useState("aaaa0001");
+function TeamsView({savedWorkouts,setSavedWorkouts,athletes,teams,orgScoped}) {
+  const [expanded,setExpanded] = useState(null);
   const [appliedInsights,setAppliedInsights] = useState([]);
   const [toast,setToast] = useState(null);
   const [buildTarget, setBuildTarget] = useState(null);
   const [sendTarget, setSendTarget] = useState(null);
+
+  const teamsData=orgScoped?buildTeamsFromOrg(teams,athletes):TEAMS_DATA;
+  const insights=orgScoped?[]:TEAM_INSIGHTS;
 
   const showToast = msg => {
     setToast(msg);
@@ -938,7 +1232,9 @@ function TeamsView({savedWorkouts,setSavedWorkouts}) {
     <div style={{display:"grid",gridTemplateColumns:"1fr 340px",gap:20,alignItems:"start"}}>
       {/* Teams list */}
       <div style={{display:"flex",flexDirection:"column",gap:14}}>
-        {TEAMS_DATA.map(team=>{
+        {teamsData.length===0?(
+          <OrgEmptyPanel title="No teams yet" subtitle="Create teams from the Teams tab to organize your roster, then assign workouts from here."/>
+        ):teamsData.map(team=>{
           const isOpen=expanded===team.id;
           const withInjuries=team.members.filter(m=>m.injuries.length>0).length;
           const withPrograms=team.members.filter(m=>m.program).length;
@@ -1021,11 +1317,14 @@ function TeamsView({savedWorkouts,setSavedWorkouts}) {
             </div>
             <div>
               <div style={{fontSize:14,fontWeight:800,color:C.ink}}>Team Intelligence</div>
-              <div style={{fontSize:11,color:C.muted}}>Patterns across all 10 athletes</div>
+              <div style={{fontSize:11,color:C.muted}}>{orgScoped?"Patterns across your athletes":"Patterns across all 10 athletes"}</div>
             </div>
           </div>
+          {insights.length===0?(
+            <div style={{fontSize:12,color:C.muted,lineHeight:1.5}}>Insights will appear once your athletes have assessment and injury data.</div>
+          ):(
           <div style={{display:"flex",flexDirection:"column",gap:10}}>
-            {TEAM_INSIGHTS.map(ins=>{
+            {insights.map(ins=>{
               const applied=appliedInsights.includes(ins.id);
               const block=BLOCK_LIBRARY.find(b=>b.id===ins.suggestionId);
               return(
@@ -1057,6 +1356,7 @@ function TeamsView({savedWorkouts,setSavedWorkouts}) {
               );
             })}
           </div>
+          )}
         </div>
       </div>
 
@@ -1078,10 +1378,12 @@ function TeamsView({savedWorkouts,setSavedWorkouts}) {
 }
 
 // ─── BUILDER VIEW ─────────────────────────────────────────────────────────────
-function BuilderView({savedWorkouts=[],setSavedWorkouts,presetAthlete=null}) {
+function BuilderView({savedWorkouts=[],setSavedWorkouts,presetAthlete=null,athletes,teams,orgScoped}) {
   const [workoutName, setWorkoutName] = useState("Untitled Workout");
   const [targetType, setTargetType] = useState("individual"); // individual | team
-  const [targetId, setTargetId] = useState("49ca8f8e-00dc-4582-a92e-58212121f777");
+  const orgAthletes=(athletes||[]).map(mapAthleteToMember);
+  const orgTeams=orgScoped?buildTeamsFromOrg(teams,athletes):TEAMS_DATA;
+  const [targetId, setTargetId] = useState(orgScoped?(orgAthletes[0]?.id||""):"49ca8f8e-00dc-4582-a92e-58212121f777");
   const [workoutBlocks, setWorkoutBlocks] = useState([]);
   const [blockFilter, setBlockFilter] = useState("All");
   const [blockSearch, setBlockSearch] = useState("");
@@ -1099,8 +1401,8 @@ function BuilderView({savedWorkouts=[],setSavedWorkouts,presetAthlete=null}) {
     b.name.toLowerCase().includes(blockSearch.toLowerCase())
   );
   const totalDuration = workoutBlocks.reduce((s,b)=>s+(b.duration||0),0);
-  const allAthletes = TEAMS_DATA.flatMap(t=>t.members);
-  const allTeams = TEAMS_DATA;
+  const allAthletes = orgScoped ? orgAthletes : TEAMS_DATA.flatMap(t=>t.members);
+  const allTeams = orgScoped ? orgTeams : TEAMS_DATA;
 
   const addBlock = (block) => {
     if(!workoutBlocks.find(b=>b.id===block.id))
@@ -1562,22 +1864,52 @@ const ANALYTICS_DATA = {
 // ─── ANALYTICS TAB ────────────────────────────────────────────────────────────
 
 
-function AnalyticsTab() {
+function AnalyticsTab({athletes,orgScoped}) {
   const [athleteFilter, setAthleteFilter] = useState("all");
 
-  const teamColors = { "Performance Group": "#c8e64e", "Rehab Track": "#fb923c", "Foundations": "#818cf8" };
+  const live=orgScoped?buildAnalyticsFromAthletes(athletes):null;
+  const data=orgScoped?live:{...ANALYTICS_DATA,hasData:true,avg:64,improving:[{first_name:"Gabby"}],declining:[{},{},{}],injuryHeatmap:ANALYTICS_DATA.injuryHeatmap};
+
+  if(orgScoped&&!data.hasData){
+    return(
+      <div>
+        <div style={{marginBottom:24}}>
+          <h1 style={{fontSize:28,fontWeight:800,color:C.ink,margin:"0 0 4px"}}>Analytics</h1>
+          <p style={{margin:0,fontSize:14,color:C.sub}}>Team trends and injury patterns for your organization</p>
+        </div>
+        <OrgEmptyPanel title="No analytics yet" subtitle="Charts and team insights will appear here once your athletes complete assessments."/>
+      </div>
+    );
+  }
+
   const severityColor = { high: "#dc2626", medium: "#ea580c", low: "#ca8a04" };
   const severityBg = { high: "#fef2f2", medium: "#fff7ed", low: "#fefce8" };
 
-  const statCards = [
+  const statCards = orgScoped?[
+    { label: "Team Avg Score", value: data.avg!=null?String(data.avg):"—", sub: `${(athletes||[]).filter(a=>a.latestScore!=null).length} athletes with scores`, color: data.avg!=null?sc(data.avg):C.muted },
+    { label: "Improving", value: String(data.improving.length), sub: data.improving.length?data.improving.map(a=>a.first_name).join(", "):"None yet", color: "#16a34a" },
+    { label: "Declining", value: String(data.declining.length), sub: data.declining.length?data.declining.map(a=>a.first_name).join(", "):"None yet", color: "#dc2626" },
+    { label: "Active Injuries", value: String(data.injuryHeatmap.reduce((s,r)=>s+r.count,0)), sub: `across ${data.injuryHeatmap.length} areas`, color: "#ea580c" },
+  ]:[
     { label: "Team Avg Score", value: "64", sub: "across 7 active athletes", color: sc(64) },
     { label: "Improving", value: "1", sub: "Gabby +3pts", color: "#16a34a" },
     { label: "Declining", value: "3", sub: "Steph, Amaury, Hannah", color: "#dc2626" },
     { label: "Active Injuries", value: "15", sub: "across 6 athletes", color: "#ea580c" },
   ];
 
+  const teamScoreTrend=orgScoped?data.teamScoreTrend:ANALYTICS_DATA.teamScoreTrend;
+  const bodyRegionTeam=orgScoped?data.bodyRegionTeam:ANALYTICS_DATA.bodyRegionTeam;
+  const athleteScores=orgScoped?data.athleteScores:ANALYTICS_DATA.athleteScores;
+  const injuryHeatmap=orgScoped?data.injuryHeatmap:ANALYTICS_DATA.injuryHeatmap;
+
   return (
     <div>
+      {orgScoped&&(
+        <div style={{marginBottom:24}}>
+          <h1 style={{fontSize:28,fontWeight:800,color:C.ink,margin:"0 0 4px"}}>Analytics</h1>
+          <p style={{margin:0,fontSize:14,color:C.sub}}>Team trends and injury patterns for your organization</p>
+        </div>
+      )}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12, marginBottom: 24 }}>
         {statCards.map(s => (
           <div key={s.label} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: C.radius, padding: "18px 20px" }}>
@@ -1592,8 +1924,11 @@ function AnalyticsTab() {
         {/* Team score trend */}
         <div style={{ background: C.surface, borderRadius: C.radius, border: `1px solid ${C.border}`, padding: "20px 22px" }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 16 }}>Team Score Trend</div>
+          {teamScoreTrend.length===0?(
+            <div style={{height:200,display:"grid",placeItems:"center",fontSize:13,color:C.muted}}>Not enough assessment history yet</div>
+          ):(
           <ResponsiveContainer width="100%" height={200}>
-            <LineChart data={ANALYTICS_DATA.teamScoreTrend}>
+            <LineChart data={teamScoreTrend}>
               <CartesianGrid strokeDasharray="3 3" stroke={C.border} />
               <XAxis dataKey="date" tick={{ fontSize: 10, fill: C.muted }} />
               <YAxis domain={[30, 100]} tick={{ fontSize: 10, fill: C.muted }} />
@@ -1604,13 +1939,17 @@ function AnalyticsTab() {
               <Line type="monotone" dataKey="min" stroke="#fb923c" strokeWidth={1} dot={false} strokeDasharray="3 2" name="Lowest" />
             </LineChart>
           </ResponsiveContainer>
+          )}
         </div>
 
         {/* Body region averages */}
         <div style={{ background: C.surface, borderRadius: C.radius, border: `1px solid ${C.border}`, padding: "20px 22px" }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 16 }}>Team Body Region Averages</div>
+          {bodyRegionTeam.length===0?(
+            <div style={{height:200,display:"grid",placeItems:"center",fontSize:13,color:C.muted}}>No body region data yet</div>
+          ):(
           <ResponsiveContainer width="100%" height={200}>
-            <BarChart data={ANALYTICS_DATA.bodyRegionTeam} layout="vertical">
+            <BarChart data={bodyRegionTeam} layout="vertical">
               <CartesianGrid strokeDasharray="3 3" stroke={C.border} horizontal={false} />
               <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 10, fill: C.muted }} />
               <YAxis type="category" dataKey="region" tick={{ fontSize: 10, fill: C.sub }} width={72} />
@@ -1621,6 +1960,7 @@ function AnalyticsTab() {
               />
             </BarChart>
           </ResponsiveContainer>
+          )}
         </div>
       </div>
 
@@ -1628,8 +1968,11 @@ function AnalyticsTab() {
         {/* Individual athlete trends */}
         <div style={{ background: C.surface, borderRadius: C.radius, border: `1px solid ${C.border}`, padding: "20px 22px" }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 16 }}>Individual Trajectories</div>
+          {athleteScores.length===0?(
+            <div style={{fontSize:13,color:C.muted,padding:"24px 0",textAlign:"center"}}>No athlete trajectories yet</div>
+          ):(
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {ANALYTICS_DATA.athleteScores.map(a => {
+            {athleteScores.map(a => {
               const latest = a.scores[a.scores.length - 1];
               const col = sc(latest);
               const diff = parseFloat(a.trend);
@@ -1647,14 +1990,18 @@ function AnalyticsTab() {
               );
             })}
           </div>
+          )}
         </div>
 
         {/* Injury heatmap */}
         <div style={{ background: C.surface, borderRadius: C.radius, border: `1px solid ${C.border}`, padding: "20px 22px" }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 6 }}>Injury Risk Heatmap</div>
           <div style={{ fontSize: 11, color: C.sub, marginBottom: 16 }}>Active injuries reported by athletes across body areas</div>
+          {injuryHeatmap.length===0?(
+            <div style={{fontSize:13,color:C.muted,padding:"24px 0",textAlign:"center"}}>No reported injuries</div>
+          ):(
           <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 20 }}>
-            {ANALYTICS_DATA.injuryHeatmap.map(row => (
+            {injuryHeatmap.map(row => (
               <div key={row.region}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
                   <span style={{ fontSize: 13, fontWeight: 600, color: C.ink }}>{row.region}</span>
@@ -1669,10 +2016,13 @@ function AnalyticsTab() {
               </div>
             ))}
           </div>
+          )}
+          {!orgScoped&&(
           <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: C.radiusSm, padding: "10px 14px" }}>
             <div style={{ fontSize: 11, fontWeight: 700, color: "#dc2626", marginBottom: 2, display:"flex", alignItems:"center", gap:5 }}><svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="#dc2626" strokeWidth={2.5}><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>ACL Cluster — 3 Athletes</div>
             <div style={{ fontSize: 11, color: "#7f1d1d" }}>Gabby, Steph, Maria all report active ACL/MCL tears. Consider ACL Prehab Block as mandatory in next program cycle.</div>
           </div>
+          )}
         </div>
       </div>
     </div>
@@ -2161,14 +2511,18 @@ const SESSIONS_DATA = [
 ];
 
 // ─── SESSIONS TAB ─────────────────────────────────────────────────────────────
-function SessionsTab() {
+function SessionsTab({athletes,teams,orgScoped}) {
+  const defaultTeam=teams?.[0]?.name||"";
+  const defaultAthlete=athletes?.[0]?`${athletes[0].first_name||""} ${athletes[0].last_name||""}`.trim():"";
+  const emptySession={title:"",date:"",type:"team",team:defaultTeam,athlete:defaultAthlete,blocks:[]};
+
   const [filter, setFilter] = useState("all");
   const [openSession, setOpenSession] = useState(null);
   const [openBlock, setOpenBlock] = useState(null); // "sessionId-blockName"
   const [tvMode, setTvMode] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
-  const [newSession, setNewSession] = useState({ title:"", date:"", type:"team", team:"Performance Group", athlete:"Gabby Rizika", blocks:[] });
-  const [sessions, setSessions] = useState(SESSIONS_DATA);
+  const [newSession, setNewSession] = useState(emptySession);
+  const [sessions, setSessions] = useState(orgScoped?[]:SESSIONS_DATA);
 
   const sorted = [...sessions].sort((a,b) => new Date(b.date) - new Date(a.date));
   const filtered = sorted.filter(s => filter === "all" || s.type === filter);
@@ -2181,7 +2535,7 @@ function SessionsTab() {
     if (!newSession.title || !newSession.date) return;
     setSessions(p => [...p, { ...newSession, id: Date.now(), status: "scheduled", blocks: newSession.blocks.length ? newSession.blocks : ["Warm-up Set A","Durability Block V1","Cool-down A"] }]);
     setShowAddForm(false);
-    setNewSession({ title:"", date:"", type:"team", team:"Performance Group", athlete:"Gabby Rizika", blocks:[] });
+    setNewSession(emptySession);
   };
 
   const SessionRow = ({ s }) => {
@@ -2292,6 +2646,12 @@ function SessionsTab() {
 
   return (
     <div>
+      {orgScoped&&(
+        <div style={{marginBottom:24}}>
+          <h1 style={{fontSize:28,fontWeight:800,color:C.ink,margin:"0 0 4px"}}>Sessions</h1>
+          <p style={{margin:0,fontSize:14,color:C.sub}}>Scheduled and completed training sessions for your organization</p>
+        </div>
+      )}
       <div style={{ display: "flex", gap: 12, marginBottom: 20, alignItems: "center", flexWrap: "wrap" }}>
         <div style={{ display: "flex", gap: 2, background: C.surface, borderRadius: C.radiusSm, padding: 4, border: `1px solid ${C.border}` }}>
           {["all","team","individual"].map(f => (
@@ -2353,6 +2713,9 @@ function SessionsTab() {
           <span style={{ fontSize: 10, fontWeight: 500, color: C.muted }}>— RPE collected from athlete app surveys</span>
         </div>
         {completed.map(s => <SessionRow key={s.id} s={s} />)}
+        {sessions.length===0&&(
+          <OrgEmptyPanel title="No sessions yet" subtitle="Schedule a team or individual session to get started. Completed sessions from the athlete app will appear here."/>
+        )}
       </div>
 
       {tvMode && <TVDisplay session={tvMode} onClose={() => setTvMode(null)} />}
@@ -2567,7 +2930,7 @@ function AllAthletesPanel({athletes,onDragStart}){
   );
 }
 
-function TeamsPage({teams,setTeams,athletes,reload}){
+function TeamsPage({teams,setTeams,athletes,reload,coachId}){
   const[selectedTeam,setSelectedTeam]=useState(null);
   const[draggingAthlete,setDraggingAthlete]=useState(null);
   const[dragOverTeam,setDragOverTeam]=useState(null);
@@ -2582,7 +2945,7 @@ function TeamsPage({teams,setTeams,athletes,reload}){
   async function handleCreateTeam(){
     if(!newTeamName.trim())return;
     setSaving(true);
-    const{data,error}=await supabase.from("teams").insert({name:newTeamName.trim()}).select().single();
+    const{data,error}=await supabase.from("teams").insert({name:newTeamName.trim(),coach_id:coachId}).select().single();
     if(!error&&data){setTeams(prev=>[...prev,data]);setSelectedTeam(data);}
     setNewTeamName("");setCreating(false);setSaving(false);
     if(!error) showToast(`Team "${data.name}" created`);
@@ -2710,25 +3073,129 @@ function TeamsPage({teams,setTeams,athletes,reload}){
 }
 
 // ─── APP SHELL ────────────────────────────────────────────────────────────────
-// ─── Password Gate ───────────────────────────────────────────────────────────
-const DASHBOARD_PASSWORD = "durability2026";
+const ORG_ROLE_LABELS={admin:"Administrator"};
 
-function LoginScreen({ onAuth }) {
-  const [pw, setPw] = useState("");
-  const [error, setError] = useState(false);
-  const submit = (e) => {
+function LoginScreen({ onSignIn, onSendOtp, onVerifyOtp, portalError, onClearPortalError }) {
+  const { orgs, loading: orgsLoading, error: orgsError, reload: reloadOrgs } = useSignInOrganizations();
+  const [method, setMethod] = useState("code");
+  const [selectedOrgId, setSelectedOrgId] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [codeSentTo, setCodeSentTo] = useState(null);
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const selectedOrg = orgs.find(o => o.id === selectedOrgId) || null;
+  const trimmedEmail = email.trim();
+  const hasOrg = !!selectedOrg;
+  const canSendCode = hasOrg && !!trimmedEmail;
+  const canVerifyCode = code.length === 6;
+  const displayError = error || portalError;
+
+  const dismissError = () => { setError(""); onClearPortalError?.(); };
+
+  const clearCodeState = () => {
+    setCodeSentTo(null);
+    setCode("");
+    dismissError();
+  };
+
+  const switchMethod = (next) => {
+    setMethod(next);
+    dismissError();
+    if (next === "password") clearCodeState();
+    else setPassword("");
+  };
+
+  const handlePasswordSubmit = async (e) => {
     e.preventDefault();
-    if (pw === DASHBOARD_PASSWORD) {
-      sessionStorage.setItem("dash_auth", "1");
-      onAuth();
-    } else {
-      setError(true);
-      setPw("");
+    if (!selectedOrg) return;
+    dismissError();
+    setSubmitting(true);
+    try {
+      await onSignIn(trimmedEmail, password, selectedOrg);
+    } catch (err) {
+      setError(err.message === "Invalid login credentials" ? "Incorrect email or password" : (err.message || "Sign in failed"));
+      setPassword("");
+    } finally {
+      setSubmitting(false);
     }
   };
+
+  const handleSendCode = async () => {
+    if (!selectedOrg) return;
+    dismissError();
+    setSubmitting(true);
+    try {
+      await onSendOtp(trimmedEmail);
+      setCodeSentTo(trimmedEmail);
+      setCode("");
+    } catch (err) {
+      setError(err.message || "Failed to send code");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyCode = async () => {
+    if (!codeSentTo || !canVerifyCode || !selectedOrg) return;
+    dismissError();
+    setSubmitting(true);
+    try {
+      await onVerifyOtp(codeSentTo, code, selectedOrg);
+    } catch (err) {
+      setError(err.message || "Invalid or expired code");
+      setCode("");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const inputStyle = (hasError) => ({
+    width: "100%", padding: "10px 14px", borderRadius: C.radiusSm,
+    border: `1px solid ${hasError ? "#ef4444" : C.border}`,
+    fontFamily: "inherit", fontSize: 14, outline: "none", boxSizing: "border-box",
+  });
+  const btnStyle = (enabled) => ({
+    width: "100%", padding: "10px 0", background: enabled ? C.lime : C.border, color: C.ink,
+    border: "none", borderRadius: 9, fontFamily: "inherit", fontWeight: 700, fontSize: 14,
+    cursor: enabled ? "pointer" : "default", marginTop: 4,
+  });
+
+  const selectStyle = {
+    ...inputStyle(!!displayError),
+    appearance: "auto",
+    cursor: "pointer",
+    color: selectedOrgId ? C.ink : C.muted,
+  };
+
+  const orgPicker = (
+    <div style={{ width: "100%" }}>
+      <div style={{ fontSize: 10, fontWeight: 700, color: C.muted, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 6 }}>Organization</div>
+      {orgsLoading ? (
+        <div style={{ fontSize: 13, color: C.muted, padding: "10px 0" }}>Loading organizations...</div>
+      ) : orgsError ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "center" }}>
+          <div style={{ fontSize: 12, color: "#ef4444", textAlign: "center" }}>Could not load organizations</div>
+          <button type="button" onClick={reloadOrgs} style={{ background: "none", border: "none", fontSize: 12, color: C.ink, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Retry</button>
+        </div>
+      ) : (
+        <select
+          value={selectedOrgId}
+          onChange={e => { setSelectedOrgId(e.target.value); dismissError(); }}
+          style={selectStyle}
+        >
+          <option value="">Select organization</option>
+          {orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+        </select>
+      )}
+    </div>
+  );
+
   return (
     <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: C.bg, fontFamily: "'DM Sans',system-ui,sans-serif" }}>
-      <form onSubmit={submit} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: C.radius, padding: "40px 36px", width: 340, display: "flex", flexDirection: "column", gap: 18, alignItems: "center" }}>
+      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: C.radius, padding: "40px 36px", width: 340, display: "flex", flexDirection: "column", gap: 14, alignItems: "center" }}>
         <div style={{ width: 48, height: 48, background: C.lime, borderRadius: 13, display: "grid", placeItems: "center" }}>
           <svg width={24} height={24} viewBox="0 0 24 24" fill="none" stroke={C.ink} strokeWidth={2.5} strokeLinecap="round">
             <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
@@ -2736,35 +3203,116 @@ function LoginScreen({ onAuth }) {
           </svg>
         </div>
         <div style={{ fontWeight: 800, fontSize: 18, color: C.ink }}>Durability Dashboard</div>
-        <div style={{ fontSize: 13, color: C.sub, textAlign: "center" }}>Enter the coach password to continue</div>
-        <input
-          type="password"
-          value={pw}
-          onChange={e => { setPw(e.target.value); setError(false); }}
-          placeholder="Password"
-          autoFocus
-          style={{ width: "100%", padding: "10px 14px", borderRadius: C.radiusSm, border: `1px solid ${error ? "#ef4444" : C.border}`, fontFamily: "inherit", fontSize: 14, outline: "none", boxSizing: "border-box" }}
-        />
-        {error && <div style={{ fontSize: 12, color: "#ef4444", marginTop: -10 }}>Incorrect password</div>}
-        <button type="submit" style={{ width: "100%", padding: "10px 0", background: C.lime, color: C.ink, border: "none", borderRadius: 9, fontFamily: "inherit", fontWeight: 700, fontSize: 14, cursor: "pointer" }}>
-          Sign In
+        {orgPicker}
+        <div style={{ fontSize: 13, color: C.sub, textAlign: "center", marginBottom: 4 }}>
+          {method === "password"
+            ? "Sign in with your organization account"
+            : codeSentTo
+              ? "Enter the code from your email"
+              : "We'll email you a sign-in code"}
+        </div>
+
+        {method === "password" ? (
+          <form onSubmit={handlePasswordSubmit} style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14 }}>
+            <input
+              type="email"
+              value={email}
+              onChange={e => { setEmail(e.target.value); dismissError(); }}
+              placeholder="Email"
+              autoFocus
+              autoComplete="email"
+              style={inputStyle(!!displayError)}
+            />
+            <input
+              type="password"
+              value={password}
+              onChange={e => { setPassword(e.target.value); dismissError(); }}
+              placeholder="Password"
+              autoComplete="current-password"
+              style={inputStyle(!!displayError)}
+            />
+            <button type="submit" disabled={submitting || !hasOrg || !trimmedEmail || !password} style={btnStyle(!submitting && hasOrg && !!trimmedEmail && !!password)}>
+              {submitting ? "Signing in..." : "Sign In"}
+            </button>
+          </form>
+        ) : codeSentTo ? (
+          <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ fontSize: 12, color: C.sub, textAlign: "center" }}>Sent to {codeSentTo}</div>
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={code}
+              onChange={e => { setCode(e.target.value.replace(/\D/g, "").slice(0, 6)); dismissError(); }}
+              placeholder="Code from email"
+              autoFocus
+              style={{ ...inputStyle(!!displayError), textAlign: "center", letterSpacing: "0.12em" }}
+            />
+            <div style={{ display: "flex", gap: 10 }}>
+              <button type="button" onClick={clearCodeState} style={{ ...btnStyle(true), flex: 1, background: C.bg, border: `1px solid ${C.border}` }}>
+                Back
+              </button>
+              <button type="button" onClick={handleVerifyCode} disabled={submitting || !canVerifyCode} style={{ ...btnStyle(!submitting && canVerifyCode), flex: 2, marginTop: 4 }}>
+                {submitting ? "Signing in..." : "Continue"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: 14 }}>
+            <input
+              type="email"
+              value={email}
+              onChange={e => { setEmail(e.target.value); dismissError(); }}
+              placeholder="Email"
+              autoFocus
+              autoComplete="email"
+              style={inputStyle(!!displayError)}
+            />
+            <button type="button" onClick={handleSendCode} disabled={submitting || !canSendCode} style={btnStyle(!submitting && canSendCode)}>
+              {submitting ? "Sending..." : "Continue"}
+            </button>
+          </div>
+        )}
+
+        {displayError && (
+          <div style={{ fontSize: 12, color: "#ef4444", width: "100%", textAlign: "center", lineHeight: 1.4 }}>{displayError}</div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => switchMethod(method === "password" ? "code" : "password")}
+          style={{ background: "none", border: "none", padding: 0, fontSize: 12, color: C.sub, cursor: "pointer", fontFamily: "inherit", marginTop: 2 }}
+        >
+          {method === "password" ? "Sign in with email code instead" : "Sign in with password instead"}
         </button>
-      </form>
+      </div>
     </div>
   );
 }
 
 export default function App() {
-  const [authed, setAuthed] = useState(() => sessionStorage.getItem("dash_auth") === "1");
+  const {session,profile,organization,loading:authLoading,portalError,clearPortalError,signIn,sendOtp,verifyOtp,signOut}=useAuth();
   const [view, setView] = useState("list");
   const [selected, setSelected] = useState(null);
   const [nav, setNav] = useState("athletes");
   const [savedWorkouts, setSavedWorkouts] = useState([]);
   const contentRef = useRef(null);
-  const {athletes,loading:athletesLoading,reload:reloadAthletes}=useAthletes();
-  const {teams,setTeams}=useTeams();
+  const {athletes,loading:athletesLoading,reload:reloadAthletes}=useAthletes(organization?.id);
+  const {teams,setTeams}=useTeams(organization?.id);
 
-  if (!authed) return <LoginScreen onAuth={() => setAuthed(true)} />;
+  if (authLoading) {
+    return (
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: C.bg, fontFamily: "'DM Sans',system-ui,sans-serif" }}>
+        <div style={{ fontSize: 14, color: C.muted }}>Loading...</div>
+      </div>
+    );
+  }
+  if (!session || !profile) return <LoginScreen onSignIn={signIn} onSendOtp={sendOtp} onVerifyOtp={verifyOtp} portalError={portalError} onClearPortalError={clearPortalError} />;
+
+  const displayName=`${profile.first_name||""} ${profile.last_name||""}`.trim()||profile.email||session.user.email?.split("@")[0]||"User";
+  const roleLabel=organization?.name||ORG_ROLE_LABELS[profile.organization_role]||"Organization";
+  const initials=`${profile.first_name?.[0]||""}${profile.last_name?.[0]||""}`||(profile.email?.[0]?.toUpperCase()||"U");
 
 
   const navItems = [
@@ -2801,21 +3349,24 @@ export default function App() {
         </nav>
         <div style={{ flex: 1 }} />
         <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "9px 12px", background: C.bg, borderRadius: 9 }}>
-          <div style={{ width: 32, height: 32, borderRadius: "50%", background: C.lime, display: "grid", placeItems: "center", fontWeight: 800, fontSize: 12, flexShrink: 0 }}>CD</div>
-          <div>
-            <div style={{ fontWeight: 600, fontSize: 13, color: C.ink }}>Coach Demo</div>
-            <div style={{ fontSize: 11, color: C.muted }}>Head Coach</div>
+          <div style={{ width: 32, height: 32, borderRadius: "50%", background: C.lime, display: "grid", placeItems: "center", fontWeight: 800, fontSize: 12, flexShrink: 0 }}>{initials}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontWeight: 600, fontSize: 13, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{displayName}</div>
+            <div style={{ fontSize: 11, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{roleLabel}</div>
           </div>
+          <button onClick={signOut} title="Sign out" style={{ background: "none", border: "none", padding: 4, cursor: "pointer", color: C.muted, display: "grid", placeItems: "center", flexShrink: 0 }}>
+            <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
         </div>
       </aside>
       <main ref={contentRef} style={{ flex: 1, overflow: "auto", padding: 30 }}>
-        {nav === "teams"     && <TeamsPage teams={teams} setTeams={setTeams} athletes={athletes} reload={reloadAthletes} />}
-        {nav === "programs"  && <ProgramsTab savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} />}
-        {nav === "analytics" && <AnalyticsTab />}
-        {nav === "sessions"  && <SessionsTab />}
+        {nav === "teams"     && <TeamsPage teams={teams} setTeams={setTeams} athletes={athletes} reload={reloadAthletes} coachId={profile.id} />}
+        {nav === "programs"  && <ProgramsTab savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped />}
+        {nav === "analytics" && <AnalyticsTab athletes={athletes} orgScoped />}
+        {nav === "sessions"  && <SessionsTab athletes={athletes} teams={teams} orgScoped />}
         {nav === "athletes"  && (
           view === "list"
-            ? <AthleteList athletes={athletes} loading={athletesLoading} onSelect={a => { setSelected(a); setView("detail"); if (contentRef.current) contentRef.current.scrollTop = 0; }} />
+            ? <AthleteList athletes={athletes} loading={athletesLoading} orgScoped onSelect={a => { setSelected(a); setView("detail"); if (contentRef.current) contentRef.current.scrollTop = 0; }} />
             : <AthleteDetail athlete={selected} onBack={() => { setSelected(null); setView("list"); }} />
         )}
       </main>
