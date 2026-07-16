@@ -17,7 +17,7 @@ npm run build
 
 ## Demo Access
 
-Password: `pilot2025`
+Sign in with a Supabase organization administrator account using a password or email code.
 
 ## Features
 

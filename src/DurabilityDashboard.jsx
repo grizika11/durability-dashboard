@@ -1,6 +1,8 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from "recharts";
+import * as XLSX from "xlsx";
 import { supabase } from "./lib/supabase";
+import { autoMapRosterColumns, buildManualRosterRow, buildPastedRosterRows, buildRosterRows, buildRosterTemplateCsv, classifyRosterUploadFailure, detectRosterHeaderRow, getRosterRowsPendingServerCheck, groupRosterResults, mergeRosterResults, rosterResultMatchesRow, splitRosterFullName, validateRosterRows } from "./lib/rosterParse";
 
 // ─── FALLBACK DATA (used when Supabase is unavailable) ───────────────────────
 const FALLBACK_DB = {
@@ -90,7 +92,7 @@ const FALLBACK_DB = {
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 const C = {
   bg:"#f5f5f2", surface:"#ffffff", border:"rgba(0,0,0,0.07)",
-  lime:"#c8e64e", limeXl:"#eaf5a8",
+  lime:"#c8e64e", limeXl:"#eaf5a8", limeDim:"#b5d43b",
   ink:"#18181b", sub:"#71717a", muted:"#a1a1aa",
   radius:"18px", radiusSm:"10px",
 };
@@ -176,7 +178,7 @@ function useAthletes(organizationId){
 
       const [{data:injRows},{data:teamsData},{data:teamMembers}]=await Promise.all([
         supabase.from("profile_injuries").select("profile_id,injuries(name)").in("profile_id",profileIds),
-        supabase.from("teams").select("id,name"),
+        supabase.from("teams").select("id,name").eq("organization_id",organizationId),
         supabase.from("team_members").select("team_id,profile_id").in("profile_id",profileIds),
       ]);
       const injuriesByProfile={};
@@ -346,28 +348,22 @@ function useAthleteAssessments(athleteId){
 
 function useTeams(organizationId){
   const[teams,setTeams]=useState([]);
-  useEffect(()=>{
+  async function load(){
     if(!organizationId){setTeams([]);return;}
-    async function load(){
-      const{data:orgProfiles}=await supabase
-        .from("profiles")
-        .select("id,organization_role")
-        .eq("organization_id",organizationId);
-      const adminIds=(orgProfiles||[]).filter(p=>p.organization_role==="admin").map(p=>p.id);
-      const athleteIds=await getOrgAthleteProfileIds(organizationId);
-
-      const{data:allTeams}=await supabase.from("teams").select("id,name,color,coach_id").order("name");
-      let memberTeamIds=[];
-      if(athleteIds.length){
-        const{data:tm}=await supabase.from("team_members").select("team_id").in("profile_id",athleteIds);
-        memberTeamIds=[...new Set((tm||[]).map(m=>m.team_id))];
-      }
-      const scoped=(allTeams||[]).filter(t=>adminIds.includes(t.coach_id)||memberTeamIds.includes(t.id));
-      setTeams(scoped);
+    const{data,error}=await supabase
+      .from("teams")
+      .select("id,name,color,organization_id")
+      .eq("organization_id",organizationId)
+      .order("name");
+    if(error){
+      console.error("Failed to load teams:",error.message||error);
+      setTeams([]);
+      return;
     }
-    load();
-  },[organizationId]);
-  return {teams,setTeams};
+    setTeams(data||[]);
+  }
+  useEffect(()=>{load();},[organizationId]);
+  return {teams,setTeams,reload:load};
 }
 
 const PORTAL_ACCESS_MESSAGES={
@@ -410,6 +406,8 @@ function useAuth(){
   const[loading,setLoading]=useState(true);
   const[portalError,setPortalError]=useState(null);
   const loginInProgress=useRef(false);
+  const verifiedPortalUserId=useRef(null);
+  const portalCheckUserId=useRef(null);
 
   async function verifyPortalAccess(userId,selectedOrg){
     const{data:prof,error}=await supabase
@@ -446,6 +444,7 @@ function useAuth(){
   async function assertPortalAccess(userId,selectedOrg){
     const result=await verifyPortalAccess(userId,selectedOrg);
     if(!result.ok){
+      verifiedPortalUserId.current=null;
       const msg=portalDeniedMessage(result);
       setPortalError(msg);
       await supabase.auth.signOut();
@@ -453,6 +452,7 @@ function useAuth(){
       throw new Error(msg);
     }
     setPortalError(null);
+    verifiedPortalUserId.current=userId;
     if(selectedOrg?.id)sessionStorage.setItem("dash_org_id",selectedOrg.id);
     setProfile(result.profile);
     setOrganization(result.organization);
@@ -461,11 +461,14 @@ function useAuth(){
   }
 
   async function loadOrgUser(user){
+    if(portalCheckUserId.current===user.id)return;
+    portalCheckUserId.current=user.id;
     try{
       const savedId=sessionStorage.getItem("dash_org_id");
       const selectedOrg=savedId?{id:savedId}:null;
       const result=await verifyPortalAccess(user.id,selectedOrg);
       if(!result.ok){
+        verifiedPortalUserId.current=null;
         setPortalError(portalDeniedMessage(result));
         await supabase.auth.signOut();
         sessionStorage.removeItem("dash_org_id");
@@ -475,9 +478,11 @@ function useAuth(){
         return;
       }
       setPortalError(null);
+      verifiedPortalUserId.current=user.id;
       setProfile(result.profile);
       setOrganization(result.organization);
     }catch(e){
+      verifiedPortalUserId.current=null;
       console.error("Portal access check failed:",e.message||e);
       setPortalError(e.message||"Failed to verify account");
       await supabase.auth.signOut();
@@ -486,7 +491,10 @@ function useAuth(){
       setProfile(null);
       setOrganization(null);
     }finally{
-      setLoading(false);
+      if(portalCheckUserId.current===user.id){
+        portalCheckUserId.current=null;
+        setLoading(false);
+      }
     }
   }
 
@@ -502,10 +510,20 @@ function useAuth(){
       if(!mounted)return;
       setSession(session);
       if(session){
-        if(loginInProgress.current)return;
+        if(
+          loginInProgress.current||
+          verifiedPortalUserId.current===session.user.id||
+          portalCheckUserId.current===session.user.id
+        )return;
         setLoading(true);
         loadOrgUser(session.user);
-      }else{setProfile(null);setOrganization(null);setLoading(false);}
+      }else{
+        verifiedPortalUserId.current=null;
+        portalCheckUserId.current=null;
+        setProfile(null);
+        setOrganization(null);
+        setLoading(false);
+      }
     });
     return()=>{mounted=false;subscription.unsubscribe();};
   },[]);
@@ -550,6 +568,8 @@ function useAuth(){
   }
 
   async function signOut(){
+    verifiedPortalUserId.current=null;
+    portalCheckUserId.current=null;
     sessionStorage.removeItem("dash_org_id");
     setPortalError(null);
     await supabase.auth.signOut();
@@ -1823,6 +1843,1051 @@ function UploadsView() {
   );
 }
 
+// ─── ROSTER UPLOAD VIEW ───────────────────────────────────────────────────────
+// Roster data model — two identities, joined fuzzily:
+//
+// • A "row" is a client-side draft (state: `rows`). Its identity is the stable
+//   string `id` ("row-3" for file rows, "manual-N" for manual/pasted entries).
+//   All edit/remove handlers target rows by `id`. `row.row` is the original
+//   spreadsheet row NUMBER — shown to the user and sent to the server.
+// • A "result" is one Edge Function outcome (state: `results`). The server never
+//   sees client `id`s (see the request body in runUpload), so results identify
+//   themselves only by `row` number + `email`.
+// • Joins from result → row are therefore fuzzy: match on row number OR email
+//   (rowForResult, rosterServerErrorForRow, collectRosterErrorRowIds). Email is
+//   mutable (the error editor changes it) and non-unique (duplicate_in_file),
+//   so neither key alone is reliable.
+// • `_rowId` on display-error entries is the client `id`, stamped once the fuzzy
+//   join resolves, so render code can get back to the editable row exactly.
+//
+// Invariants: never renumber `row.row` after results exist, and any code that
+// removes/merges results must match on BOTH row number and email.
+function rosterReasonLabel(reason){
+  const labels={
+    invalid_email:"Invalid email",
+    duplicate_in_file:"Duplicate in file",
+    missing_name:"Missing name",
+    invalid_role:"Invalid role",
+    invalid_dob:"Invalid date of birth",
+    account_in_other_organization:"Account belongs to another organization",
+    name_mismatch:"Name mismatch",
+    pending_recheck:"Ready to recheck",
+    indeterminate_batch_transport_failure:"Indeterminate batch",
+  };
+  return labels[reason]||reason||"";
+}
+
+function rosterErrorReasonLabel(reason,result={}){
+  const labels={
+    invalid_email:"Invalid email address",
+    duplicate_in_file:"Remove one of the duplicate rows.",
+    missing_name:"Enter a full name or what to call this person",
+    invalid_role:"Role must be admin or user",
+    invalid_dob:"Enter a valid date of birth that is not in the future",
+    account_in_other_organization:"This account is already assigned to another organization.",
+    pending_recheck:"Edited — recheck to update",
+    indeterminate_batch_transport_failure:"Upload interrupted — re-run a dry check to see current state",
+  };
+  if(reason==="name_mismatch"){
+    const existing=result.existing_name?` (${result.existing_name})`:"";
+    return`Name doesn't match the existing account${existing}. Edit to match, then Recheck.`;
+  }
+  return labels[reason]||reason||"Something went wrong";
+}
+
+function rosterServerErrorForRow(row,errors){
+  return errors.find(r=>r.row===row.row||(row.email&&r.email===row.email));
+}
+
+function rosterRowIsResolved(row,grouped){
+  return grouped.created.some(r=>r.row===row.row)||grouped.duplicates.some(r=>r.row===row.row)||grouped.emailFailures.some(r=>r.row===row.row);
+}
+
+function collectRosterErrorRowIds(rows,results,dryRun){
+  const ids=new Set();
+  rows.filter(r=>r.clientStatus==="invalid").forEach(r=>ids.add(r.id));
+  groupRosterResults(results,dryRun).errors.forEach(r=>{
+    const row=rows.find(x=>x.row===r.row||(r.email&&x.email===r.email));
+    if(row)ids.add(row.id);
+  });
+  return ids;
+}
+
+function pruneResolvedErrorRowIds(ids,rows,results,dryRun){
+  const grouped=groupRosterResults(results,dryRun);
+  return ids.filter(id=>{
+    const row=rows.find(r=>r.id===id);
+    return row&&!rosterRowIsResolved(row,grouped);
+  });
+}
+
+function rosterDisplayName(row){
+  return[row.first_name,row.last_name].map(part=>part?.trim()).filter(Boolean).join(" ");
+}
+
+function rosterNormalizeName(value){
+  return String(value??"").trim().replace(/\s+/g," ").toLowerCase();
+}
+
+function rosterNameMismatchResolved(serverErr,row){
+  if(!serverErr?.existing_name)return false;
+  return rosterNormalizeName(rosterDisplayName(row))===rosterNormalizeName(serverErr.existing_name);
+}
+
+function rosterErrorEntryForRow(row,serverErr,edited){
+  if(row.clientStatus==="invalid"){
+    return{row:row.row,email:row.email,status:"invalid",reason:row.clientReason,_rowId:row.id};
+  }
+  const base=serverErr
+    ?{...serverErr,row:row.row,email:row.email,_rowId:row.id}
+    :{row:row.row,email:row.email,_rowId:row.id};
+  if(!edited&&serverErr){
+    return{...base,reason:serverErr.reason,status:serverErr.status};
+  }
+  if(serverErr?.reason==="name_mismatch"&&serverErr.existing_name&&!rosterNameMismatchResolved(serverErr,row)){
+    return{
+      ...base,
+      reason:"name_mismatch",
+      status:"conflict",
+      existing_name:serverErr.existing_name,
+      roster_name:rosterDisplayName(row),
+    };
+  }
+  return{...base,reason:"pending_recheck",status:"pending_recheck"};
+}
+
+function buildRosterDisplayErrors(rows,results,dryRun,errorRowIds,editedErrorRowIds){
+  const grouped=groupRosterResults(results,dryRun);
+  const byId=new Map();
+  const editedSet=new Set(editedErrorRowIds);
+
+  const addEntry=(id,entry)=>{
+    if(byId.has(id))return;
+    const row=rows.find(r=>r.id===id);
+    if(row&&rosterRowIsResolved(row,grouped))return;
+    byId.set(id,entry);
+  };
+
+  errorRowIds.forEach(id=>{
+    const row=rows.find(r=>r.id===id);
+    if(!row||rosterRowIsResolved(row,grouped))return;
+    const serverErr=rosterServerErrorForRow(row,grouped.errors);
+    addEntry(id,rosterErrorEntryForRow(row,serverErr,editedSet.has(id)));
+  });
+
+  rows.filter(r=>r.clientStatus==="invalid").forEach(row=>{
+    addEntry(row.id,rosterErrorEntryForRow(row,rosterServerErrorForRow(row,grouped.errors),editedSet.has(row.id)));
+  });
+
+  grouped.errors.forEach(r=>{
+    const row=rows.find(x=>x.row===r.row||(r.email&&x.email===r.email));
+    if(row){
+      if(!byId.has(row.id))addEntry(row.id,rosterErrorEntryForRow(row,r,editedSet.has(row.id)));
+      return;
+    }
+    byId.set(`orphan-${r.row}-${r.email}`,{...r,_rowId:null});
+  });
+
+  return[...byId.values()].sort((a,b)=>a.row-b.row);
+}
+
+function rosterResultDisplayName(result,previewRows){
+  const preview=previewRows.find(r=>r.row===result.row||r.email===result.email);
+  if(preview)return[preview.first_name,preview.last_name].filter(Boolean).join(" ");
+  if(result.existing_name)return result.existing_name;
+  if(result.roster_name)return result.roster_name;
+  return"";
+}
+
+function rosterDuplicateNote(result,orgName){
+  if(result.status==="attached")return`Existing account — added to ${orgName}`;
+  if(result.status==="would_attach")return`Existing account — will be added to ${orgName}`;
+  if(result.status==="already_member")return"Already a member";
+  return"";
+}
+
+function rosterTeamOutcomeLabel(result){
+  const labels={
+    would_create_team:"Will create team",
+    would_attach_team:"Will add to team",
+    created_team:"Created team and added athlete",
+    attached_team:"Added to team",
+    error:"Team assignment needs attention",
+  };
+  if(!result.team_status)return"";
+  const team=result.team_name?` · ${result.team_name}`:"";
+  const reason=result.team_status==="error"&&result.team_reason?` (${result.team_reason})`:"";
+  return`${labels[result.team_status]||result.team_status}${team}${reason}`;
+}
+
+function RosterTeamOutcome({result}){
+  if(result.team_status==="error")return rosterTeamOutcomeLabel(result);
+  if(!result.team_name)return<span style={{color:C.muted}}>—</span>;
+  return(
+    <span style={{display:"inline-flex",alignItems:"center",gap:6}}>
+      {result.team_name}
+      {(result.team_status==="would_create_team"||result.team_status==="created_team")&&<span style={{fontSize:9,fontWeight:700,padding:"1px 5px",borderRadius:4,background:C.limeXl,color:C.ink}}>new</span>}
+    </span>
+  );
+}
+
+function rosterDateValueForInput(value){
+  const normalized=String(value||"").trim();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(normalized))return"";
+  const date=new Date(`${normalized}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime())||date.toISOString().slice(0,10)!==normalized?"":normalized;
+}
+
+function rosterTeamNameKey(value){
+  return String(value||"").trim().replace(/\s+/g," ").toLowerCase();
+}
+
+const rosterFieldInputStyle={
+  width:"100%",
+  padding:"8px 10px",
+  border:`1px solid ${C.border}`,
+  borderRadius:C.radiusSm,
+  fontFamily:"inherit",
+  fontSize:12,
+  color:C.ink,
+  background:C.surface,
+  boxSizing:"border-box",
+};
+
+function downloadRosterTemplate(){
+  const csv=buildRosterTemplateCsv();
+  const blob=new Blob([csv],{type:"text/csv;charset=utf-8"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");
+  a.href=url;
+  a.download="durability-roster-template.csv";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function RosterPastePanel({onAdd}){
+  const[expanded,setExpanded]=useState(false);
+  const[value,setValue]=useState("");
+
+  function addRows(){
+    if(!value.trim())return;
+    if(onAdd(value)){
+      setValue("");
+      setExpanded(false);
+    }
+  }
+
+  return(
+    <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,overflow:"hidden"}}>
+      <button type="button" aria-expanded={expanded} onClick={()=>setExpanded(prev=>!prev)} style={{width:"100%",display:"flex",justifyContent:"space-between",gap:16,alignItems:"center",padding:"16px 18px",background:C.surface,border:"none",fontFamily:"inherit",textAlign:"left",cursor:"pointer"}}>
+        <div>
+          <div style={{fontSize:14,fontWeight:800,color:C.ink}}>Copying and pasting?</div>
+          <div style={{fontSize:12,color:C.sub,marginTop:3}}>Paste several names and emails at once.</div>
+        </div>
+        <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={C.muted} strokeWidth={2} style={{transform:expanded?"rotate(180deg)":"none",transition:"transform .15s ease",flexShrink:0}}><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      {expanded&&(
+        <div style={{padding:"0 18px 18px",borderTop:`1px solid ${C.border}`}}>
+          <label style={{display:"block",fontSize:11,fontWeight:800,color:C.ink,marginTop:14}}>Paste bin
+            <textarea value={value} onChange={e=>setValue(e.target.value)} rows={6} autoFocus placeholder={"Full Name, Email, Role, Team, Grade, DOB\nJordan Lee, jordan@example.com, user, Varsity, Junior, 2008-05-14\nCasey Smith, casey@example.com, admin, JV, Senior, 2007-10-03"} style={{...rosterFieldInputStyle,display:"block",resize:"vertical",marginTop:7,lineHeight:1.5}}/>
+          </label>
+          <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",marginTop:9,flexWrap:"wrap"}}>
+            <span style={{fontSize:11,color:C.muted}}>Headers are optional. CSV, copied table columns, and Name &lt;email&gt; lines are supported.</span>
+            <button type="button" onClick={addRows} disabled={!value.trim()} style={{background:value.trim()?C.lime:C.surface,color:value.trim()?C.ink:C.muted,border:`1px solid ${value.trim()?C.limeDim:C.border}`,borderRadius:8,padding:"8px 13px",fontFamily:"inherit",fontWeight:800,cursor:value.trim()?"pointer":"default"}}>Add pasted people</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RosterUploadView({organization,teams,onImported}) {
+  const fileRef=useRef(null);
+  const readyRef=useRef(null);
+  const createdRef=useRef(null);
+  const emailFailuresRef=useRef(null);
+  const membersRef=useRef(null);
+  const errorsRef=useRef(null);
+  const scrollAnimationRef=useRef(null);
+  const[step,setStep]=useState("pick");
+  const[entryMethod,setEntryMethod]=useState(null);
+  const[fileName,setFileName]=useState("");
+  const[rows,setRows]=useState([]);
+  const[results,setResults]=useState([]);
+  const[resultsDryRun,setResultsDryRun]=useState(true);
+  const[errorRowIds,setErrorRowIds]=useState([]);
+  const[editedErrorRowIds,setEditedErrorRowIds]=useState([]);
+  const[recheckingRowIds,setRecheckingRowIds]=useState([]);
+  const[recentlyMoved,setRecentlyMoved]=useState(null);
+  const[error,setError]=useState("");
+  const[dragActive,setDragActive]=useState(false);
+  const[uploading,setUploading]=useState(false);
+  const[progress,setProgress]=useState(null);
+
+  const validRows=rows.filter(r=>r.clientStatus==="valid");
+  const groupedResults=groupRosterResults(results,resultsDryRun);
+  const createdResultLabel=groupedResults.invited.length&&groupedResults.wouldCreate.length
+    ?"Invited / will be invited"
+    :groupedResults.wouldCreate.length?"Will be invited":"Invited";
+  const createdResultDescription=groupedResults.invited.length&&groupedResults.wouldCreate.length
+    ?"Previously invited users remain listed. Dry-check rows will receive an invitation only after you confirm the import."
+    :groupedResults.wouldCreate.length
+      ?"Invitation emails will be sent only after you confirm the import."
+      :"Invitation emails were sent with one-time codes.";
+  const attachedResultLabel=groupedResults.attachedCompleted.length&&groupedResults.wouldAttach.length
+    ?"Existing accounts attached / to attach"
+    :groupedResults.wouldAttach.length?"Existing accounts to attach":"Existing accounts attached";
+  const orgName=organization?.name||"your organization";
+  const displayErrors=useMemo(
+    ()=>buildRosterDisplayErrors(rows,results,resultsDryRun,errorRowIds,editedErrorRowIds),
+    [rows,results,resultsDryRun,errorRowIds,editedErrorRowIds]
+  );
+  const pendingServerCheckRows=useMemo(()=>{
+    const problemIds=new Set(displayErrors.map(result=>result._rowId).filter(Boolean));
+    return getRosterRowsPendingServerCheck(rows,results).filter(row=>!problemIds.has(row.id));
+  },[rows,results,displayErrors]);
+  const recheckReadyCount=displayErrors.filter(r=>r.reason==="pending_recheck"||r.status==="pending_recheck").length;
+  const movedNotice=recentlyMoved
+    ?[
+      recentlyMoved.createdCount&&`${recentlyMoved.createdCount} row${recentlyMoved.createdCount===1?"":"s"} moved to ${recentlyMoved.createdLabel}`,
+      recentlyMoved.duplicateCount&&`${recentlyMoved.duplicateCount} row${recentlyMoved.duplicateCount===1?"":"s"} moved to Already in the system`,
+    ].filter(Boolean).join(" · ")
+    :"";
+
+  useEffect(()=>{
+    if(!recentlyMoved)return;
+    const timer=setTimeout(()=>setRecentlyMoved(null),4000);
+    return()=>clearTimeout(timer);
+  },[recentlyMoved]);
+
+  useEffect(()=>()=>{
+    if(scrollAnimationRef.current!==null)cancelAnimationFrame(scrollAnimationRef.current);
+  },[]);
+
+  function scrollToSection(ref){
+    const target=ref.current;
+    if(!target)return;
+    if(scrollAnimationRef.current!==null)cancelAnimationFrame(scrollAnimationRef.current);
+    const scrollParent=target.closest("main");
+    if(!scrollParent){
+      target.scrollIntoView({block:"start"});
+      return;
+    }
+    const start=scrollParent.scrollTop;
+    const maxScroll=scrollParent.scrollHeight-scrollParent.clientHeight;
+    const targetTop=Math.min(maxScroll,Math.max(0,start+target.getBoundingClientRect().top-scrollParent.getBoundingClientRect().top));
+    const distance=targetTop-start;
+    if(window.matchMedia("(prefers-reduced-motion: reduce)").matches){
+      scrollParent.scrollTop=targetTop;
+      return;
+    }
+    const startedAt=performance.now();
+    const duration=220;
+    const animate=now=>{
+      const progress=Math.min((now-startedAt)/duration,1);
+      const eased=1-Math.pow(1-progress,3);
+      scrollParent.scrollTop=start+distance*eased;
+      if(progress<1)scrollAnimationRef.current=requestAnimationFrame(animate);
+      else scrollAnimationRef.current=null;
+    };
+    scrollAnimationRef.current=requestAnimationFrame(animate);
+  }
+
+  function rowForResult(result){
+    if(result._rowId)return rows.find(r=>r.id===result._rowId);
+    return rows.find(r=>r.row===result.row||(result.email&&r.email===result.email));
+  }
+
+  async function handleFile(file){
+    if(!file)return;
+    setEntryMethod("file");
+    setError("");
+    setResults([]);
+    setErrorRowIds([]);
+    setEditedErrorRowIds([]);
+    setRecheckingRowIds([]);
+    setRecentlyMoved(null);
+    try{
+      const workbook=XLSX.read(await file.arrayBuffer(),{type:"array",raw:true});
+      const sheet=workbook.Sheets[workbook.SheetNames[0]];
+      const parsed=XLSX.utils.sheet_to_json(sheet,{header:1,defval:""});
+      const nonEmpty=parsed.filter(row=>row.some(cell=>String(cell||"").trim()));
+      if(!nonEmpty.length)throw new Error("No rows found in this file");
+      const detectedIndex=detectRosterHeaderRow(nonEmpty);
+      const detectedMapping=autoMapRosterColumns(nonEmpty[detectedIndex]||[]);
+      const ready=detectedMapping.email!==""&&(detectedMapping.first_name!==""||detectedMapping.full_name!=="");
+      if(!ready)throw new Error("Could not recognize Email and Full Name columns. Rename the spreadsheet headers and upload it again.");
+      const built=validateRosterRows(buildRosterRows(nonEmpty,detectedIndex,detectedMapping));
+      setFileName(file.name);
+      setRows(built);
+      setStep("results");
+      const uploadRows=built.filter(r=>r.clientStatus==="valid");
+      if(uploadRows.length)await runUpload(true,uploadRows,false);
+    }catch(e){
+      setError(e.message||"Could not parse file");
+    }
+  }
+
+  function startManualEntry(){
+    setEntryMethod("manual");
+    setFileName("Manual entries");
+    setRows([buildManualRosterRow({},1)]);
+    setResults([]);
+    setErrorRowIds([]);
+    setEditedErrorRowIds([]);
+    setRecheckingRowIds([]);
+    setRecentlyMoved(null);
+    setError("");
+    setProgress(null);
+    setStep("manual");
+  }
+
+  function updateManualRow(id,field,value){
+    setRows(prev=>prev.map(row=>row.id===id?{...row,[field]:value}:row));
+  }
+
+  function addManualRow(){
+    setRows(prev=>{
+      const rowNumber=Math.max(0,...prev.map(row=>row.row))+1;
+      return[...prev,buildManualRosterRow({},rowNumber)];
+    });
+  }
+
+  function removeManualRow(id){
+    setRows(prev=>prev.length===1?prev:prev.filter(row=>row.id!==id));
+  }
+
+  function addPastedRows(value){
+    setError("");
+    const populatedRows=rows.filter(row=>row.email||row.full_name);
+    const startingRow=Math.max(0,...populatedRows.map(row=>row.row))+1;
+    const pastedRows=buildPastedRosterRows(value,startingRow);
+    if(!pastedRows.length){
+      setError("Paste at least one name and email address");
+      return false;
+    }
+    setRows([...populatedRows,...pastedRows]);
+    return true;
+  }
+
+
+  async function reviewManualRows(){
+    setError("");
+    const built=rows
+      .map(row=>buildManualRosterRow(row,row.row))
+      .filter(row=>row.email||row.full_name);
+    if(!built.length){
+      setError("Add at least one person before checking the roster");
+      return;
+    }
+    const checked=validateRosterRows(built);
+    setRows(checked);
+    setStep("results");
+    const uploadRows=checked.filter(row=>row.clientStatus==="valid");
+    if(uploadRows.length)await runUpload(true,uploadRows,false);
+  }
+
+  function updateRow(id,field,value){
+    setErrorRowIds(prev=>prev.includes(id)?prev:[...prev,id]);
+    setEditedErrorRowIds(prev=>prev.includes(id)?prev:[...prev,id]);
+    setRecentlyMoved(null);
+    setRows(prev=>validateRosterRows(prev.map(r=>{
+      if(r.id!==id)return r;
+      const next={...r,[field]:field==="email"?value.toLowerCase():value};
+      if(field==="full_name"){
+        const split=splitRosterFullName(next.full_name);
+        next.first_name=split.first_name;
+        next.last_name=split.last_name;
+      }
+      return next;
+    }),results));
+  }
+
+  function removeRow(id){
+    const target=rows.find(r=>r.id===id);
+    if(!target)return;
+    const remainingResults=results.filter(result=>!rosterResultMatchesRow(result,target));
+    const remainingRows=validateRosterRows(rows.filter(row=>row.id!==id),remainingResults);
+    const resolvedDuplicateIds=new Set(remainingRows
+      .filter(row=>row.clientStatus==="valid"&&rows.find(previous=>previous.id===row.id)?.clientReason==="duplicate_in_file")
+      .map(row=>row.id));
+    setRows(remainingRows);
+    setResults(remainingResults);
+    setErrorRowIds(prev=>prev.filter(rowId=>rowId!==id&&!resolvedDuplicateIds.has(rowId)));
+    setEditedErrorRowIds(prev=>prev.filter(rowId=>rowId!==id&&!resolvedDuplicateIds.has(rowId)));
+    setRecheckingRowIds(prev=>prev.filter(x=>x!==id));
+    setRecentlyMoved(prev=>prev?{
+      ...prev,
+      createdIds:prev.createdIds.filter(x=>x!==id),
+      duplicateIds:prev.duplicateIds.filter(x=>x!==id),
+    }:null);
+  }
+
+  function removeAllProblemRows(){
+    const problemIds=new Set(displayErrors.map(row=>row._rowId).filter(Boolean));
+    const problemRowNumbers=new Set(displayErrors.map(row=>row.row));
+    const problemEmails=new Set(displayErrors.map(row=>row.email).filter(Boolean));
+    const remainingResults=results.filter(result=>
+      !problemRowNumbers.has(result.row)&&!problemEmails.has(result.email)
+    );
+    setRows(prev=>validateRosterRows(prev.filter(row=>
+      !problemIds.has(row.id)&&
+      !problemRowNumbers.has(row.row)&&
+      !problemEmails.has(row.email)
+    ),remainingResults));
+    setResults(remainingResults);
+    setErrorRowIds(prev=>prev.filter(id=>!problemIds.has(id)));
+    setEditedErrorRowIds(prev=>prev.filter(id=>!problemIds.has(id)));
+    setRecheckingRowIds(prev=>prev.filter(id=>!problemIds.has(id)));
+    setRecentlyMoved(null);
+    setError("");
+  }
+
+  function syncErrorRowIdsAfterCheck(currentRows,allResults,dryRun){
+    setErrorRowIds(prev=>{
+      const merged=new Set([...prev,...collectRosterErrorRowIds(currentRows,allResults,dryRun)]);
+      return pruneResolvedErrorRowIds([...merged],currentRows,allResults,dryRun);
+    });
+    setEditedErrorRowIds(prev=>prev.filter(id=>{
+      const row=currentRows.find(r=>r.id===id);
+      if(!row)return false;
+      return!rosterRowIsResolved(row,groupRosterResults(allResults,dryRun));
+    }));
+  }
+
+  async function runUpload(dryRun,sourceRows,merge=false){
+    if(!organization?.id){
+      setError("No organization selected");
+      return;
+    }
+    const uploadRows=(sourceRows||rows).filter(r=>r.clientStatus==="valid");
+    if(!uploadRows.length){
+      setError("No valid roster rows to upload");
+      return;
+    }
+    if(!dryRun&&!window.confirm(`Create or attach ${uploadRows.length} roster users? New users will receive an invitation email.`))return;
+
+    setError("");
+    setUploading(true);
+    setResultsDryRun(dryRun);
+    setStep("results");
+    const allResults=[];
+    const assumedExistingTeamNames=new Set();
+    const chunks=[];
+    for(let i=0;i<uploadRows.length;i+=40)chunks.push(uploadRows.slice(i,i+40));
+    const combineResults=incoming=>merge?mergeRosterResults(results,incoming,uploadRows):[...incoming];
+
+    for(let i=0;i<chunks.length;i++){
+      const chunk=chunks[i];
+      setProgress({batch:i+1,total:chunks.length,processed:allResults.length});
+      try{
+        const{data,error:invokeError}=await supabase.functions.invoke("roster-upload",{
+          body:{
+            organization_id:organization.id,
+            dry_run:dryRun,
+            team_id:null,
+            assumed_existing_team_names:dryRun?[...assumedExistingTeamNames]:undefined,
+            rows:chunk.map(({row,email,first_name,last_name,role,date_of_birth,grade,team})=>({row,email,first_name,last_name,role,date_of_birth,grade,team})),
+          },
+        });
+        if(invokeError)throw invokeError;
+        if(!data?.results)throw new Error("Function returned no results");
+        allResults.push(...data.results);
+        if(dryRun){
+          data.results.forEach(result=>{
+            if(result.team_status==="would_create_team"&&result.team_name){
+              assumedExistingTeamNames.add(rosterTeamNameKey(result.team_name));
+            }
+          });
+        }
+      }catch(e){
+        const failure=await classifyRosterUploadFailure(e,dryRun);
+        if(dryRun||failure.indeterminate){
+          allResults.push(...chunk.map(r=>({
+            row:r.row,
+            email:r.email,
+            status:"error",
+            reason:failure.reason,
+          })));
+        }
+        setError(failure.indeterminate
+          ?`Upload stopped. Users in rows ${chunk[0].row}-${chunk.at(-1).row} may have been created. Re-run a dry check to see current state.`
+          :failure.message
+        );
+        if(!dryRun)break;
+      }
+    }
+
+    setProgress({batch:chunks.length,total:chunks.length,processed:allResults.length});
+    const finalResults=combineResults(allResults);
+    setResults(finalResults);
+    setUploading(false);
+    setRows(currentRows=>{
+      const revalidated=validateRosterRows(currentRows,finalResults);
+      syncErrorRowIdsAfterCheck(revalidated,finalResults,dryRun);
+      return revalidated;
+    });
+    if(!dryRun)onImported?.();
+    return allResults;
+  }
+
+  function showMovedRows(checkedRows,checkedResults){
+    const rowsByNumber=new Map(checkedRows.map(row=>[row.row,row]));
+    const createdIds=[];
+    const duplicateIds=[];
+    checkedResults.forEach(result=>{
+      const id=rowsByNumber.get(result.row)?.id;
+      if(!id)return;
+      if(result.status==="would_create"||result.status==="invited")createdIds.push(id);
+      if(["would_attach","attached","already_member"].includes(result.status))duplicateIds.push(id);
+    });
+    if(!createdIds.length&&!duplicateIds.length)return;
+    setRecentlyMoved({
+      createdIds,
+      duplicateIds,
+      createdCount:createdIds.length,
+      duplicateCount:duplicateIds.length,
+      createdLabel:checkedResults.some(result=>result.status==="would_create")?"Will be invited":"Invited",
+    });
+  }
+
+  async function recheckErrorRows(){
+    const targetIds=new Set(
+      displayErrors.filter(r=>r.reason==="pending_recheck"||r.status==="pending_recheck").map(r=>r._rowId).filter(Boolean)
+    );
+    if(!targetIds.size){
+      setError("Fix rows until they show Ready to recheck, then try again");
+      return;
+    }
+
+    const revalidated=validateRosterRows(rows,results);
+    setRows(revalidated);
+    setErrorRowIds(prev=>{
+      const merged=new Set([...prev,...targetIds]);
+      return[...merged];
+    });
+
+    const stillInvalid=revalidated.filter(r=>targetIds.has(r.id)&&r.clientStatus==="invalid");
+    const readyToCheck=revalidated.filter(r=>targetIds.has(r.id)&&r.clientStatus==="valid");
+
+    if(!readyToCheck.length){
+      setError(stillInvalid.length?"Fix the highlighted rows before rechecking":"No rows to recheck");
+      return;
+    }
+
+    setError(stillInvalid.length?`${stillInvalid.length} row(s) still need fixes. Rechecking ${readyToCheck.length} valid row(s)...`:"");
+    setRecentlyMoved(null);
+    setRecheckingRowIds(readyToCheck.map(r=>r.id));
+    try{
+      const checkedResults=await runUpload(true,readyToCheck,true);
+      showMovedRows(readyToCheck,checkedResults||[]);
+    }finally{
+      setRecheckingRowIds([]);
+    }
+  }
+
+  function resetUpload(){
+    setStep("pick");
+    setEntryMethod(null);
+    setFileName("");
+    setRows([]);
+    setResults([]);
+    setErrorRowIds([]);
+    setEditedErrorRowIds([]);
+    setRecheckingRowIds([]);
+    setRecentlyMoved(null);
+    setError("");
+    setProgress(null);
+  }
+
+  return(
+    <div>
+      <div style={{marginBottom:24}}>
+        <h1 style={{fontSize:28,fontWeight:800,color:C.ink,margin:"0 0 4px"}}>Roster</h1>
+        <p style={{margin:0,fontSize:14,color:C.sub}}>Upload a spreadsheet or add people manually to create and assign users to {organization?.name||"your organization"}</p>
+      </div>
+
+      <datalist id="roster-team-options">
+        {(teams||[]).map(team=><option key={team.id} value={team.name}/>)}
+      </datalist>
+
+      {error&&<div style={{background:sf(20),color:sc(20),border:`1px solid ${sc(20)}`,borderRadius:C.radiusSm,padding:"10px 12px",fontSize:13,fontWeight:700,marginBottom:16}}>{error}</div>}
+
+      {step==="pick"&&(
+        <div style={{maxWidth:780}}>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(280px,1fr))",gap:16}}>
+            <div onDragOver={e=>{e.preventDefault();setDragActive(true);}} onDragLeave={()=>setDragActive(false)} onDrop={e=>{e.preventDefault();setDragActive(false);handleFile(e.dataTransfer.files?.[0]);}} onClick={()=>fileRef.current?.click()} style={{background:dragActive?C.limeXl:C.surface,border:`2px dashed ${dragActive?C.limeDim:C.border}`,borderRadius:C.radius,padding:"42px 28px",textAlign:"center",cursor:"pointer"}}>
+              <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls" style={{display:"none"}} onChange={e=>handleFile(e.target.files?.[0])}/>
+              <svg width={38} height={38} viewBox="0 0 24 24" fill="none" stroke={C.muted} strokeWidth={1.7} style={{margin:"0 auto 14px",display:"block"}}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+              <div style={{fontSize:18,fontWeight:800,color:C.ink,marginBottom:6}}>Upload a roster</div>
+              <div style={{fontSize:13,color:C.muted}}>Drop or choose a CSV, XLS, or XLSX file</div>
+            </div>
+            <button type="button" onClick={startManualEntry} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:"42px 28px",textAlign:"center",cursor:"pointer",fontFamily:"inherit"}}>
+              <svg width={38} height={38} viewBox="0 0 24 24" fill="none" stroke={C.muted} strokeWidth={1.7} style={{margin:"0 auto 14px",display:"block"}}><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
+              <div style={{fontSize:18,fontWeight:800,color:C.ink,marginBottom:6}}>Add people manually</div>
+              <div style={{fontSize:13,color:C.muted}}>Type entries or paste a list</div>
+            </button>
+          </div>
+          <button type="button" onClick={downloadRosterTemplate} style={{marginTop:12,background:"none",border:"none",padding:"12px 0",fontFamily:"inherit",fontSize:24,fontWeight:700,color:C.sub,cursor:"pointer",textDecoration:"underline",textUnderlineOffset:3}}>
+            Download CSV template
+          </button>
+        </div>
+      )}
+
+      {step==="manual"&&(
+        <div style={{display:"flex",flexDirection:"column",gap:16,maxWidth:1000}}>
+          <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:18}}>
+            <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",marginBottom:14,flexWrap:"wrap"}}>
+              <div>
+                <div style={{fontSize:16,fontWeight:800,color:C.ink}}>Add people manually</div>
+                <div style={{fontSize:12,color:C.sub,marginTop:4}}>Email is required to create or connect each account.</div>
+              </div>
+            </div>
+            <div style={{display:"flex",flexDirection:"column",gap:10}}>
+              {rows.map((row,index)=>(
+                <div key={row.id} style={{display:"grid",gridTemplateColumns:"28px minmax(135px,1fr) minmax(165px,1.2fr) 100px minmax(105px,.8fr) 120px 130px 36px",gap:8,alignItems:"end",padding:"12px",background:C.bg,border:`1px solid ${C.border}`,borderRadius:C.radiusSm}}>
+                  <div style={{fontSize:12,fontWeight:800,color:C.muted,paddingBottom:10,textAlign:"center"}}>{index+1}</div>
+                  <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Full name
+                    <input value={row.full_name} onChange={e=>updateManualRow(row.id,"full_name",e.target.value)} style={{...rosterFieldInputStyle,marginTop:5}} placeholder="Jordan Lee"/>
+                  </label>
+                  <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Email
+                    <input type="email" value={row.email} onChange={e=>updateManualRow(row.id,"email",e.target.value)} style={{...rosterFieldInputStyle,marginTop:5}} placeholder="jordan@example.com"/>
+                  </label>
+                  <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Role
+                    <select value={row.role} onChange={e=>updateManualRow(row.id,"role",e.target.value)} style={{...rosterFieldInputStyle,marginTop:5}}>
+                      <option value="user">Athlete</option>
+                      <option value="admin">Administrator</option>
+                    </select>
+                  </label>
+                  <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Team (optional)
+                    <input value={row.team||""} onChange={e=>updateManualRow(row.id,"team",e.target.value)} list="roster-team-options" style={{...rosterFieldInputStyle,marginTop:5}} placeholder="Varsity"/>
+                  </label>
+                  <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Grade (optional)
+                    <input value={row.grade||""} onChange={e=>updateManualRow(row.id,"grade",e.target.value)} maxLength={24} style={{...rosterFieldInputStyle,marginTop:5}} placeholder="7 / Junior / etc"/>
+                  </label>
+                  <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>DOB (optional)
+                    <input type="date" value={row.date_of_birth||""} onChange={e=>updateManualRow(row.id,"date_of_birth",e.target.value)} style={{...rosterFieldInputStyle,marginTop:5}}/>
+                  </label>
+                  <button type="button" onClick={()=>removeManualRow(row.id)} disabled={rows.length===1} title="Remove person" style={{background:"none",border:"none",padding:9,cursor:rows.length===1?"default":"pointer",color:rows.length===1?C.border:C.muted,display:"grid",placeItems:"center"}}><svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
+                </div>
+              ))}
+            </div>
+            <button type="button" onClick={addManualRow} style={{marginTop:14,background:C.bg,color:C.ink,border:`1px solid ${C.border}`,borderRadius:8,padding:"9px 13px",fontFamily:"inherit",fontWeight:700,cursor:"pointer"}}>Add another person</button>
+          </div>
+          <RosterPastePanel onAdd={addPastedRows}/>
+          <div style={{display:"flex",justifyContent:"space-between",gap:10}}>
+            <button type="button" onClick={resetUpload} style={{background:C.bg,color:C.sub,border:`1px solid ${C.border}`,borderRadius:8,padding:"10px 14px",fontFamily:"inherit",cursor:"pointer"}}>Back</button>
+            <button type="button" onClick={reviewManualRows} style={{background:C.lime,color:C.ink,border:"none",borderRadius:8,padding:"10px 16px",fontFamily:"inherit",fontWeight:800,cursor:"pointer"}}>Check entries</button>
+          </div>
+        </div>
+      )}
+
+      {step==="results"&&(
+        <div style={{display:"flex",flexDirection:"column",gap:16,maxWidth:1000}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
+            <div>
+              <div style={{fontSize:16,fontWeight:800,color:C.ink}}>{fileName||"Roster file"}</div>
+              <div style={{fontSize:12,color:C.sub,marginTop:4}}>
+                {uploading?"Checking roster...":(
+                  <>{validRows.length} ready · <span style={{color:displayErrors.length>0?sc(20):C.sub,fontWeight:displayErrors.length>0?700:400}}>{displayErrors.length===1?"1 needs attention":`${displayErrors.length} need attention`}</span></>
+                )}
+              </div>
+            </div>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+              <button onClick={resetUpload} disabled={uploading} style={{background:C.surface,color:C.ink,border:`1px solid ${C.border}`,borderRadius:8,padding:"9px 13px",fontFamily:"inherit",fontWeight:600,cursor:uploading?"default":"pointer"}}>{entryMethod==="manual"?"Start over":"Upload another file"}</button>
+              <button onClick={()=>runUpload(false,validRows,false)} disabled={uploading||!validRows.length} style={{background:validRows.length&&!uploading?C.lime:C.bg,color:validRows.length&&!uploading?C.ink:C.muted,border:"none",borderRadius:8,padding:"9px 15px",fontFamily:"inherit",fontWeight:800,cursor:validRows.length&&!uploading?"pointer":"default"}}>
+                {uploading?"Working...":"Create & assign users"}
+              </button>
+            </div>
+          </div>
+
+          {progress&&uploading&&<div style={{fontSize:12,color:C.sub}}>Batch {progress.batch} of {progress.total} · {progress.processed} processed</div>}
+
+          {!uploading&&(results.length>0||displayErrors.length>0||pendingServerCheckRows.length>0)&&(
+            <div style={{display:"flex",flexDirection:"column",gap:14}}>
+              {movedNotice&&(
+                <div style={{background:C.limeXl,color:C.ink,border:`1px solid ${C.limeDim}`,borderRadius:C.radiusSm,padding:"10px 12px",fontSize:13,fontWeight:700}}>
+                  {movedNotice}
+                </div>
+              )}
+              {[displayErrors.length,pendingServerCheckRows.length,groupedResults.created.length,groupedResults.emailFailures.length,groupedResults.duplicates.length].filter(n=>n>0).length>=2&&(
+              <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                {displayErrors.length>0&&(
+                  <button onClick={()=>scrollToSection(errorsRef)} style={{display:"inline-flex",alignItems:"center",gap:6,background:`${sc(20)}24`,color:sc(20),border:"none",borderRadius:999,padding:"8px 14px",fontSize:13,fontWeight:800,fontFamily:"inherit",cursor:"pointer"}}>
+                    Needs attention: {displayErrors.length}
+                    <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                )}
+                {pendingServerCheckRows.length>0&&(
+                  <button onClick={()=>scrollToSection(readyRef)} style={{display:"inline-flex",alignItems:"center",gap:6,background:C.limeXl,color:C.ink,border:"none",borderRadius:999,padding:"8px 14px",fontSize:13,fontWeight:800,fontFamily:"inherit",cursor:"pointer"}}>
+                    Ready to import: {pendingServerCheckRows.length}
+                    <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                )}
+                {groupedResults.created.length>0&&(
+                  <button onClick={()=>scrollToSection(createdRef)} style={{display:"inline-flex",alignItems:"center",gap:6,background:C.limeXl,color:C.ink,border:"none",borderRadius:999,padding:"8px 14px",fontSize:13,fontWeight:800,fontFamily:"inherit",cursor:"pointer"}}>
+                    {createdResultLabel}: {groupedResults.created.length}
+                    <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                )}
+                {groupedResults.emailFailures.length>0&&(
+                  <button onClick={()=>scrollToSection(emailFailuresRef)} style={{display:"inline-flex",alignItems:"center",gap:6,background:sf(45),color:sc(45),border:"none",borderRadius:999,padding:"8px 14px",fontSize:13,fontWeight:800,fontFamily:"inherit",cursor:"pointer"}}>
+                    Invitation email failed: {groupedResults.emailFailures.length}
+                    <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                )}
+                {groupedResults.attached.length>0&&(
+                  <button onClick={()=>scrollToSection(membersRef)} style={{display:"inline-flex",alignItems:"center",gap:6,background:C.surface,color:C.sub,border:`1px solid ${C.border}`,borderRadius:999,padding:"8px 14px",fontSize:13,fontWeight:800,fontFamily:"inherit",cursor:"pointer"}}>
+                    {attachedResultLabel}: {groupedResults.attached.length}
+                    <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                )}
+                {groupedResults.alreadyMembers.length>0&&(
+                  <button onClick={()=>scrollToSection(membersRef)} style={{display:"inline-flex",alignItems:"center",gap:6,background:C.surface,color:C.sub,border:`1px solid ${C.border}`,borderRadius:999,padding:"8px 14px",fontSize:13,fontWeight:800,fontFamily:"inherit",cursor:"pointer"}}>
+                    Already in organization: {groupedResults.alreadyMembers.length}
+                    <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                )}
+              </div>
+              )}
+
+              {pendingServerCheckRows.length>0&&(
+                <div ref={readyRef} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:0,overflow:"hidden"}}>
+                  <div style={{display:"flex",gap:12,alignItems:"flex-start",padding:"13px 18px",background:C.limeXl}}>
+                    <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={C.ink} strokeWidth={2.2} style={{marginTop:1,flexShrink:0}}><path d="M20 6 9 17l-5-5"/></svg>
+                    <div>
+                      <div style={{display:"flex",alignItems:"center",gap:8}}>
+                        <div style={{fontSize:15,fontWeight:800,color:C.ink}}>Ready to import</div>
+                        <span style={{fontSize:11,fontWeight:800,borderRadius:999,padding:"2px 8px",background:C.surface,color:C.ink}}>{pendingServerCheckRows.length}</span>
+                      </div>
+                      <div style={{fontSize:12,color:C.sub,marginTop:4}}>These rows pass file validation and will be checked against existing accounts when you confirm the import.</div>
+                    </div>
+                  </div>
+                  <div style={{padding:"16px 18px 18px"}}>
+                    <div style={{border:`1px solid ${C.border}`,borderRadius:C.radiusSm,overflow:"hidden"}}>
+                      <div style={{display:"grid",gridTemplateColumns:"1fr 1.2fr .85fr .55fr .65fr 40px",background:C.bg,borderBottom:`1px solid ${C.border}`}}>
+                        {["Name","Email","Team","Grade","DOB",""].map((heading,index)=><div key={`${heading}-${index}`} style={{padding:"9px 12px",fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".06em"}}>{heading}</div>)}
+                      </div>
+                      {pendingServerCheckRows.map((row,index)=>(
+                        <div key={row.id} style={{display:"grid",gridTemplateColumns:"1fr 1.2fr .85fr .55fr .65fr 40px",borderBottom:index<pendingServerCheckRows.length-1?`1px solid ${C.border}`:"none",alignItems:"center"}}>
+                          <div style={{padding:"9px 12px"}}>
+                            <div style={{fontSize:13,color:C.ink}}>{rosterDisplayName(row)}</div>
+                            <div style={{fontSize:10,fontWeight:700,color:C.muted,marginTop:2}}>Ready for import</div>
+                          </div>
+                          <div style={{padding:"9px 12px",fontSize:12,color:C.sub,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{row.email}</div>
+                          <div style={{padding:"9px 12px",fontSize:12,color:C.sub}}>{row.team||<span style={{color:C.muted}}>—</span>}</div>
+                          <div style={{padding:"9px 12px",fontSize:12,color:C.sub}}>{row.grade||<span style={{color:C.muted}}>—</span>}</div>
+                          <div style={{padding:"9px 12px",fontSize:12,color:C.sub}}>{row.date_of_birth||<span style={{color:C.muted}}>—</span>}</div>
+                          <div style={{padding:"4px"}}>
+                            <button onClick={()=>removeRow(row.id)} title="Remove row" style={{background:"none",border:"none",padding:6,cursor:"pointer",color:C.muted,display:"grid",placeItems:"center"}}><svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {groupedResults.created.length>0&&(
+                <div ref={createdRef} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:0,overflow:"hidden"}}>
+                  <div style={{display:"flex",gap:12,alignItems:"flex-start",padding:"13px 18px",background:C.limeXl}}>
+                    <div style={{display:"flex",gap:10,alignItems:"flex-start"}}>
+                      <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={C.ink} strokeWidth={2.2} style={{marginTop:1,flexShrink:0}}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+                      <div>
+                        <div style={{display:"flex",alignItems:"center",gap:8}}>
+                          <div style={{fontSize:15,fontWeight:800,color:C.ink}}>{createdResultLabel}</div>
+                          <span style={{fontSize:11,fontWeight:800,borderRadius:999,padding:"2px 8px",background:C.surface,color:C.ink}}>{groupedResults.created.length}</span>
+                        </div>
+                        <div style={{fontSize:12,color:C.sub,marginTop:4}}>{createdResultDescription}</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{padding:"16px 18px 18px"}}>
+                    <div style={{border:`1px solid ${C.border}`,borderRadius:C.radiusSm,overflow:"hidden"}}>
+                      <div style={{display:"grid",gridTemplateColumns:"1fr 1.2fr .85fr .55fr .65fr 40px",background:C.bg,borderBottom:`1px solid ${C.border}`}}>
+                        {["Name","Email","Team","Grade","DOB",""].map((h,i)=><div key={`${h}-${i}`} style={{padding:"9px 12px",fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".06em"}}>{h}</div>)}
+                      </div>
+                      {groupedResults.created.map((r,i)=>{
+                        const row=rowForResult(r);
+                        const recentlyMovedHere=!!row&&recentlyMoved?.createdIds.includes(row.id);
+                        return(
+                          <div key={`${r.row}-${r.email}-created`} style={{display:"grid",gridTemplateColumns:"1fr 1.2fr .85fr .55fr .65fr 40px",borderBottom:i<groupedResults.created.length-1?`1px solid ${C.border}`:"none",alignItems:"center",background:recentlyMovedHere?C.limeXl:"transparent"}}>
+                            <div style={{padding:"9px 12px"}}>
+                              <div style={{fontSize:13,color:C.ink}}>{rosterResultDisplayName(r,rows)}</div>
+                              <div style={{fontSize:10,fontWeight:700,color:C.muted,marginTop:2}}>{r.status==="would_create"?"Will be invited":"Invited"}</div>
+                            </div>
+                            <div style={{padding:"9px 12px",fontSize:12,color:C.sub,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{r.email}</div>
+                            <div style={{padding:"9px 12px",fontSize:12,color:r.team_status==="error"?sc(20):C.sub}}><RosterTeamOutcome result={r}/></div>
+                            <div style={{padding:"9px 12px",fontSize:12,color:C.sub}}>{row?.grade||<span style={{color:C.muted}}>—</span>}</div>
+                            <div style={{padding:"9px 12px",fontSize:12,color:C.sub}}>{row?.date_of_birth||<span style={{color:C.muted}}>—</span>}</div>
+                            <div style={{padding:"4px"}}>
+                              {row&&<button onClick={()=>removeRow(row.id)} title="Remove row" style={{background:"none",border:"none",padding:6,cursor:"pointer",color:C.muted,display:"grid",placeItems:"center"}}><svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {groupedResults.emailFailures.length>0&&(
+                <div ref={emailFailuresRef} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:0,overflow:"hidden"}}>
+                  <div style={{display:"flex",gap:10,alignItems:"center",padding:"13px 18px",background:sf(45)}}>
+                    <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={sc(45)} strokeWidth={2.2}><path d="M4 4h16v16H4z"/><path d="m4 6 8 6 8-6"/><line x1="18" y1="3" x2="22" y2="7"/><line x1="22" y1="3" x2="18" y2="7"/></svg>
+                    <div>
+                      <div style={{display:"flex",alignItems:"center",gap:8}}>
+                        <div style={{fontSize:15,fontWeight:800,color:C.ink}}>Created, but invitation email failed</div>
+                        <span style={{fontSize:11,fontWeight:800,borderRadius:999,padding:"2px 8px",background:C.surface,color:sc(45)}}>{groupedResults.emailFailures.length}</span>
+                      </div>
+                      <div style={{fontSize:12,color:C.sub,marginTop:4}}>The account and organization assignment are complete. The athlete can choose Email OTP in the iOS app to receive a fresh sign-in code.</div>
+                    </div>
+                  </div>
+                  <div style={{padding:"16px 18px 18px",display:"flex",flexDirection:"column",gap:10}}>
+                    {groupedResults.emailFailures.map((r,i)=>{
+                      const row=rowForResult(r);
+                      return(
+                        <div key={`${r.row}-${r.email}-email-failed-${i}`} style={{padding:"12px 14px",background:C.bg,border:`1px solid ${C.border}`,borderRadius:C.radiusSm,display:"flex",justifyContent:"space-between",gap:12,alignItems:"start"}}>
+                          <div>
+                            <div style={{fontSize:13,fontWeight:700,color:C.ink}}>{r.email}</div>
+                            <div style={{fontSize:12,color:C.sub,marginTop:3}}>{rosterResultDisplayName(r,rows)}</div>
+                            {r.team_status&&<div style={{fontSize:11,fontWeight:700,color:C.sub,marginTop:5}}><RosterTeamOutcome result={r}/></div>}
+                          </div>
+                          {row&&<button onClick={()=>removeRow(row.id)} title="Remove row" style={{background:"none",border:"none",padding:6,cursor:"pointer",color:C.muted,flexShrink:0}}><svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {groupedResults.duplicates.length>0&&(
+                <div ref={membersRef} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:0,overflow:"hidden"}}>
+                  <div style={{display:"flex",gap:10,alignItems:"center",padding:"13px 18px",background:C.border}}>
+                    <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={C.sub} strokeWidth={2.2}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                    <div style={{fontSize:15,fontWeight:800,color:C.ink}}>Already in the system</div>
+                    <span style={{fontSize:11,fontWeight:800,borderRadius:999,padding:"2px 8px",background:C.surface,color:C.sub}}>{groupedResults.duplicates.length}</span>
+                  </div>
+                  <div style={{padding:"16px 18px 18px"}}>
+                    <div style={{display:"flex",flexDirection:"column",gap:10}}>
+                      {groupedResults.duplicates.map((r,i)=>{
+                        const row=rowForResult(r);
+                        const recentlyMovedHere=!!row&&recentlyMoved?.duplicateIds.includes(row.id);
+                        return(
+                          <div key={`${r.row}-${r.email}-dup-${i}`} style={{padding:"12px 14px",background:recentlyMovedHere?C.limeXl:C.bg,border:`1px solid ${recentlyMovedHere?C.limeDim:C.border}`,borderRadius:C.radiusSm,display:"flex",justifyContent:"space-between",gap:12,alignItems:"start"}}>
+                            <div>
+                              <div style={{fontSize:13,fontWeight:700,color:C.ink}}>{r.email}</div>
+                              <div style={{fontSize:12,color:C.sub,marginTop:3}}>{rosterResultDisplayName(r,rows)}</div>
+                              {r.team_status&&<div style={{fontSize:11,fontWeight:700,color:r.team_status==="error"?sc(20):C.sub,marginTop:5}}><RosterTeamOutcome result={r}/></div>}
+                              <div style={{fontSize:12,color:C.sub,marginTop:6}}>
+                                {rosterDuplicateNote(r,orgName)}
+                                {r.role_differs&&` · existing role kept: ${r.existing_role} (roster requested ${r.roster_role})`}
+                              </div>
+                            </div>
+                            {row&&<button onClick={()=>removeRow(row.id)} title="Remove row" style={{background:"none",border:"none",padding:6,cursor:"pointer",color:C.muted,flexShrink:0}}><svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {displayErrors.length>0&&(
+                <div ref={errorsRef} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:0,overflow:"hidden"}}>
+                  <div style={{display:"flex",gap:12,alignItems:"center",padding:"13px 18px",background:`${sc(20)}24`,flexWrap:"wrap"}}>
+                    <div style={{display:"flex",gap:10,alignItems:"center"}}>
+                      <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={sc(20)} strokeWidth={2.5}><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                      <div style={{fontSize:15,fontWeight:800,color:C.ink}}>{resultsDryRun?"Needs fixing first":"Errors — please resolve"}</div>
+                      <span style={{fontSize:11,fontWeight:800,borderRadius:999,padding:"2px 8px",background:sc(20),color:"#fff"}}>{displayErrors.length}</span>
+                    </div>
+                    <div style={{display:"flex",gap:8,alignItems:"flex-start",flexWrap:"wrap",justifyContent:"flex-end",marginLeft:"auto"}}>
+                      <button onClick={removeAllProblemRows} disabled={uploading} style={{background:C.surface,color:uploading?C.muted:sc(20),border:`1px solid ${C.border}`,borderRadius:8,padding:"8px 12px",fontFamily:"inherit",fontWeight:700,cursor:uploading?"default":"pointer"}}>Remove all problems</button>
+                      <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:4}}>
+                        <button onClick={recheckErrorRows} disabled={uploading||!recheckReadyCount} style={{background:recheckReadyCount&&!uploading?C.lime:C.surface,color:recheckReadyCount&&!uploading?C.ink:C.muted,border:`1px solid ${recheckReadyCount&&!uploading?C.limeDim:C.border}`,borderRadius:8,padding:"8px 14px",fontFamily:"inherit",fontWeight:700,cursor:recheckReadyCount&&!uploading?"pointer":"default"}}>
+                          {uploading?"Working...":recheckReadyCount?`Recheck ${recheckReadyCount} fixed row${recheckReadyCount===1?"":"s"}`:"Recheck fixed rows"}
+                        </button>
+                        {!uploading&&!recheckReadyCount&&<span style={{fontSize:11,color:C.muted}}>Fix a row to enable recheck</span>}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{padding:"16px 18px 18px"}}>
+                    <div style={{display:"flex",flexDirection:"column",gap:12}}>
+                      {displayErrors.map((r,i)=>{
+                      const row=rowForResult(r);
+                      const errorKey=r._rowId||`orphan-${r.row}-${i}`;
+                      if(!row){
+                        return(
+                          <div key={errorKey} style={{padding:"14px",background:sf(20),border:`1px solid ${sc(20)}33`,borderRadius:C.radiusSm}}>
+                            <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center"}}>
+                              <div>
+                                <div style={{fontSize:13,fontWeight:700,color:C.ink}}>{r.email||"Unknown row"}</div>
+                                <div style={{fontSize:12,color:sc(20),marginTop:6,fontWeight:600}}>{rosterErrorReasonLabel(r.reason,r)}</div>
+                              </div>
+                              <span style={{fontSize:11,color:C.muted}}>Row {r.row}</span>
+                            </div>
+                          </div>
+                        );
+                      }
+                      const isRechecking=recheckingRowIds.includes(row.id);
+                      const invalidDob=r.reason==="invalid_dob"||row.clientReason==="invalid_dob";
+                      return(
+                        <div key={errorKey} style={{padding:"14px",background:sf(20),border:`1px solid ${sc(20)}33`,borderRadius:C.radiusSm}}>
+                          <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",marginBottom:10}}>
+                            <div style={{fontSize:12,color:r.reason==="pending_recheck"?C.ink:sc(20),fontWeight:700}}>{isRechecking?"Checking…":rosterErrorReasonLabel(r.reason,r)}</div>
+                            <div style={{display:"flex",gap:4,alignItems:"center"}}>
+                              <span style={{fontSize:11,color:C.muted}}>Row {r.row}</span>
+                              <button onClick={()=>removeRow(row.id)} title="Remove row" style={{background:"none",border:"none",padding:6,cursor:"pointer",color:C.muted,display:"grid",placeItems:"center"}}><svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
+                            </div>
+                          </div>
+                          {r.status==="conflict"&&r.reason==="name_mismatch"&&r.existing_name&&(
+                            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
+                              <div style={{padding:"8px 10px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radiusSm}}>
+                                <div style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:".06em",marginBottom:4}}>Existing account</div>
+                                <div style={{fontSize:12,color:C.ink}}>{r.existing_name}</div>
+                              </div>
+                              <div style={{padding:"8px 10px",background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radiusSm}}>
+                                <div style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:".06em",marginBottom:4}}>Your file says</div>
+                                <div style={{fontSize:12,color:C.ink}}>{r.roster_name||rosterDisplayName(row)}</div>
+                              </div>
+                            </div>
+                          )}
+                          <div style={{display:"grid",gridTemplateColumns:"1.4fr 1fr 100px",gap:8}}>
+                            <input value={row.email} onChange={e=>updateRow(row.id,"email",e.target.value)} style={rosterFieldInputStyle} placeholder="Email"/>
+                            <input value={row.full_name||rosterDisplayName(row)} onChange={e=>updateRow(row.id,"full_name",e.target.value)} style={rosterFieldInputStyle} placeholder="Full name"/>
+                            <select value={row.role} onChange={e=>updateRow(row.id,"role",e.target.value)} style={rosterFieldInputStyle}>
+                              <option value="user">user</option>
+                              <option value="admin">admin</option>
+                            </select>
+                          </div>
+                          <div style={{display:"grid",gridTemplateColumns:"minmax(140px,1fr) 110px 130px",gap:8,marginTop:8}}>
+                            <input value={row.team||""} onChange={e=>updateRow(row.id,"team",e.target.value)} list="roster-team-options" style={rosterFieldInputStyle} placeholder="Team"/>
+                            <input value={row.grade||""} onChange={e=>updateRow(row.id,"grade",e.target.value)} maxLength={24} style={rosterFieldInputStyle} placeholder="Grade"/>
+                            <input type="date" value={rosterDateValueForInput(row.date_of_birth)} onChange={e=>updateRow(row.id,"date_of_birth",e.target.value)} style={rosterFieldInputStyle} aria-label="Date of birth"/>
+                          </div>
+                          {invalidDob&&row.date_of_birth&&<div style={{marginTop:6,fontSize:11,color:C.sub}}>Uploaded DOB: <code style={{fontFamily:"ui-monospace,SFMono-Regular,Menlo,monospace",color:C.ink}}>{row.date_of_birth}</code></div>}
+                          <div style={{marginTop:8}}>
+                            <span style={{fontSize:10,fontWeight:800,borderRadius:999,padding:"3px 7px",background:isRechecking?C.bg:row.clientStatus==="valid"&&(r.reason==="pending_recheck"||r.status==="pending_recheck")?C.limeXl:row.clientStatus==="valid"?C.bg:sf(20),color:isRechecking?C.sub:row.clientStatus==="valid"&&(r.reason==="pending_recheck"||r.status==="pending_recheck")?C.ink:row.clientStatus==="valid"?C.sub:sc(20)}}>
+                              {isRechecking?"Checking…":row.clientStatus==="invalid"?rosterReasonLabel(row.clientReason):r.reason==="pending_recheck"||r.status==="pending_recheck"?"Ready to recheck":r.reason==="name_mismatch"?"Name still doesn't match":rosterReasonLabel(r.reason)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── ANALYTICS DATA ───────────────────────────────────────────────────────────
 const ANALYTICS_DATA = {
   teamScoreTrend: [
@@ -2930,7 +3995,7 @@ function AllAthletesPanel({athletes,onDragStart}){
   );
 }
 
-function TeamsPage({teams,setTeams,athletes,reload,coachId}){
+function TeamsPage({teams,setTeams,athletes,reload,organization}){
   const[selectedTeam,setSelectedTeam]=useState(null);
   const[draggingAthlete,setDraggingAthlete]=useState(null);
   const[dragOverTeam,setDragOverTeam]=useState(null);
@@ -2943,9 +4008,9 @@ function TeamsPage({teams,setTeams,athletes,reload,coachId}){
   const showToast=msg=>{setToast(msg);setTimeout(()=>setToast(null),3000);};
 
   async function handleCreateTeam(){
-    if(!newTeamName.trim())return;
+    if(!newTeamName.trim()||!organization?.id)return;
     setSaving(true);
-    const{data,error}=await supabase.from("teams").insert({name:newTeamName.trim(),coach_id:coachId}).select().single();
+    const{data,error}=await supabase.from("teams").insert({name:newTeamName.trim(),organization_id:organization.id,coach_id:null}).select().single();
     if(!error&&data){setTeams(prev=>[...prev,data]);setSelectedTeam(data);}
     setNewTeamName("");setCreating(false);setSaving(false);
     if(!error) showToast(`Team "${data.name}" created`);
@@ -3299,7 +4364,7 @@ export default function App() {
   const [savedWorkouts, setSavedWorkouts] = useState([]);
   const contentRef = useRef(null);
   const {athletes,loading:athletesLoading,reload:reloadAthletes}=useAthletes(organization?.id);
-  const {teams,setTeams}=useTeams(organization?.id);
+  const {teams,setTeams,reload:reloadTeams}=useTeams(organization?.id);
 
   if (authLoading) {
     return (
@@ -3317,6 +4382,7 @@ export default function App() {
 
   const navItems = [
     {id:"athletes",label:"Athletes",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>},
+    {id:"roster",label:"Roster",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>},
     {id:"teams",label:"Teams",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><circle cx="12" cy="5" r="3"/><path d="M12 8v4"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M12 12l-7 4"/><path d="M12 12l7 4"/></svg>},
     {id:"programs",label:"Programs",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>},
     {id:"analytics",label:"Analytics",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>},
@@ -3360,7 +4426,10 @@ export default function App() {
         </div>
       </aside>
       <main ref={contentRef} style={{ flex: 1, overflow: "auto", padding: 30 }}>
-        {nav === "teams"     && <TeamsPage teams={teams} setTeams={setTeams} athletes={athletes} reload={reloadAthletes} coachId={profile.id} />}
+        <div hidden={nav !== "roster"}>
+          <RosterUploadView organization={organization} teams={teams} onImported={()=>Promise.all([reloadAthletes(),reloadTeams()])} />
+        </div>
+        {nav === "teams"     && <TeamsPage teams={teams} setTeams={setTeams} athletes={athletes} reload={reloadAthletes} organization={organization} />}
         {nav === "programs"  && <ProgramsTab savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped />}
         {nav === "analytics" && <AnalyticsTab athletes={athletes} orgScoped />}
         {nav === "sessions"  && <SessionsTab athletes={athletes} teams={teams} orgScoped />}
