@@ -276,92 +276,6 @@ export function buildRosterRows(
     .filter((row) => row.email || row.first_name || row.last_name);
 }
 
-function parseRosterDelimitedLine(line, delimiter) {
-  if (delimiter === "\t") {
-    return line.split("\t").map((cell) => cell.trim());
-  }
-
-  const cells = [];
-  let cell = "";
-  let quoted = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const character = line[index];
-    if (character === '"') {
-      if (quoted && line[index + 1] === '"') {
-        cell += '"';
-        index += 1;
-      } else {
-        quoted = !quoted;
-      }
-    } else if (character === "," && !quoted) {
-      cells.push(cell.trim());
-      cell = "";
-    } else {
-      cell += character;
-    }
-  }
-  cells.push(cell.trim());
-  return cells;
-}
-
-function pastedRosterValues(cells) {
-  if (cells.length === 1) {
-    const value = cells[0];
-    const email = value.match(/[^\s<>,]+@[^\s<>,]+/)?.[0] || "";
-    const role = value.match(/\b(admin|user)\s*$/i)?.[1] || "user";
-    const fullName = value
-      .replace(email, "")
-      .replace(/\b(admin|user)\s*$/i, "")
-      .replace(/[<>]/g, " ")
-      .trim();
-    return { full_name: fullName, email, role };
-  }
-
-  let emailIndex = cells.findIndex((cell) => cell.includes("@"));
-  if (emailIndex < 0) emailIndex = cells.length > 1 ? 1 : -1;
-  const roleIndex = cells.findIndex((cell, index) =>
-    index !== emailIndex && /^(admin|user)$/i.test(cell.trim())
-  );
-  const fullName = cells
-    .filter((cell, index) => index !== emailIndex && index !== roleIndex && cell)
-    .join(" ")
-    .trim();
-
-  return {
-    full_name: fullName,
-    email: emailIndex >= 0 ? cells[emailIndex] : "",
-    role: roleIndex >= 0 ? cells[roleIndex] : "user",
-    date_of_birth: "",
-    grade: "",
-    team: "",
-  };
-}
-
-export function buildPastedRosterRows(value, startingRowNumber = 1) {
-  const rawRows = String(value || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => parseRosterDelimitedLine(line, line.includes("\t") ? "\t" : ","));
-
-  if (!rawRows.length) return [];
-
-  const headerRowIndex = detectRosterHeaderRow(rawRows);
-  const mapping = autoMapRosterColumns(rawRows[headerRowIndex] || []);
-  const hasHeader = mapping.email !== "" &&
-    (mapping.first_name !== "" || mapping.full_name !== "");
-  const built = hasHeader
-    ? buildRosterRows(rawRows, headerRowIndex, mapping)
-    : rawRows.map((cells) => buildManualRosterRow(pastedRosterValues(cells)));
-
-  return built
-    .filter((row) => row.email || row.full_name)
-    .map((row, index) => ({
-      ...row,
-      id: `manual-${startingRowNumber + index}`,
-      row: startingRowNumber + index,
-    }));
-}
 
 export function validateRosterRows(rows, existingResults = []) {
   const counts = {};
@@ -369,12 +283,12 @@ export function validateRosterRows(rows, existingResults = []) {
     if (row.email) counts[row.email] = (counts[row.email] || 0) + 1;
   });
 
-  const resultRowsByEmail = {};
+  const resultIdsByEmail = {};
   existingResults.forEach((result) => {
     if (!result.email) return;
     const email = String(result.email).trim().toLowerCase();
-    if (!resultRowsByEmail[email]) resultRowsByEmail[email] = new Set();
-    resultRowsByEmail[email].add(result.row);
+    if (!resultIdsByEmail[email]) resultIdsByEmail[email] = new Set();
+    resultIdsByEmail[email].add(result.id);
   });
 
   return rows.map((row) => {
@@ -383,8 +297,8 @@ export function validateRosterRows(rows, existingResults = []) {
       reason = "invalid_email";
     } else if (
       counts[row.email] > 1 ||
-      [...(resultRowsByEmail[row.email] || [])].some(
-        (resultRow) => resultRow !== row.row,
+      [...(resultIdsByEmail[row.email] || [])].some(
+        (resultId) => resultId !== row.id,
       )
     ) {
       reason = "duplicate_in_file";
@@ -408,8 +322,23 @@ export function validateRosterRows(rows, existingResults = []) {
   });
 }
 
+// Stamp the stable client row `id` onto server results. Must be called with the
+// rows that were sent on the wire for this response (not later-edited state),
+// before the results enter React state. Downstream joins require `result.id`.
+export function stampResultIds(results, rows) {
+  const rowsByRowNumber = new Map(rows.map((row) => [row.row, row]));
+  return results.map((result) => {
+    if (result.id) return result;
+    const row = rowsByRowNumber.get(result.row);
+    return {
+      ...result,
+      id: row?.id ?? `orphan-${result.row}-${result.email}`,
+    };
+  });
+}
+
 export function rosterResultMatchesRow(result, row) {
-  return result.row === row.row && result.email === row.email;
+  return result.id === row.id;
 }
 
 export function getRosterRowsPendingServerCheck(rows, results) {
@@ -420,8 +349,6 @@ export function getRosterRowsPendingServerCheck(rows, results) {
 }
 
 const ROSTER_PREFLIGHT_ERROR_MESSAGES = {
-  smoke_test_single_row_only:
-    "Production smoke testing accepts exactly one user at a time.",
   organization_not_allowed:
     "Roster uploads are not enabled for this organization.",
   roster_upload_not_configured:
@@ -519,12 +446,9 @@ export function groupRosterResults(results, _dryRun) {
 }
 
 export function mergeRosterResults(previous, incoming, sourceRows) {
-  const touchedRows = new Set(sourceRows.map((row) => row.row));
-  const touchedEmails = new Set(sourceRows.map((row) => row.email));
+  const touchedIds = new Set(sourceRows.map((row) => row.id));
   return [
-    ...previous.filter((result) =>
-      !touchedRows.has(result.row) && !touchedEmails.has(result.email)
-    ),
+    ...previous.filter((result) => !touchedIds.has(result.id)),
     ...incoming,
   ];
 }

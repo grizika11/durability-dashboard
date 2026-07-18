@@ -1,8 +1,9 @@
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useReducer, useEffect, useMemo } from "react";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from "recharts";
 import * as XLSX from "xlsx";
 import { supabase } from "./lib/supabase";
-import { autoMapRosterColumns, buildManualRosterRow, buildPastedRosterRows, buildRosterRows, buildRosterTemplateCsv, classifyRosterUploadFailure, detectRosterHeaderRow, getRosterRowsPendingServerCheck, groupRosterResults, mergeRosterResults, rosterResultMatchesRow, splitRosterFullName, validateRosterRows } from "./lib/rosterParse";
+import { autoMapRosterColumns, buildManualRosterRow, buildRosterRows, buildRosterTemplateCsv, classifyRosterUploadFailure, detectRosterHeaderRow, getRosterRowsPendingServerCheck, groupRosterResults, stampResultIds, validateRosterRows } from "./lib/rosterParse";
+import { initialRosterSession, rosterSessionReducer } from "./lib/rosterSession";
 
 // ─── FALLBACK DATA (used when Supabase is unavailable) ───────────────────────
 const FALLBACK_DB = {
@@ -1844,24 +1845,27 @@ function UploadsView() {
 }
 
 // ─── ROSTER UPLOAD VIEW ───────────────────────────────────────────────────────
-// Roster data model — two identities, joined fuzzily:
+// Roster data model — one identity:
 //
-// • A "row" is a client-side draft (state: `rows`). Its identity is the stable
-//   string `id` ("row-3" for file rows, "manual-N" for manual/pasted entries).
-//   All edit/remove handlers target rows by `id`. `row.row` is the original
-//   spreadsheet row NUMBER — shown to the user and sent to the server.
-// • A "result" is one Edge Function outcome (state: `results`). The server never
-//   sees client `id`s (see the request body in runUpload), so results identify
-//   themselves only by `row` number + `email`.
-// • Joins from result → row are therefore fuzzy: match on row number OR email
-//   (rowForResult, rosterServerErrorForRow, collectRosterErrorRowIds). Email is
-//   mutable (the error editor changes it) and non-unique (duplicate_in_file),
-//   so neither key alone is reliable.
-// • `_rowId` on display-error entries is the client `id`, stamped once the fuzzy
-//   join resolves, so render code can get back to the editable row exactly.
-//
-// Invariants: never renumber `row.row` after results exist, and any code that
-// removes/merges results must match on BOTH row number and email.
+// • A "row" is a client-side draft (session state: `rows`). Its identity is the
+//   stable string `id` ("row-3" for file rows, "manual-N" for manual entries),
+//   assigned once at construction and never rewritten after a row enters
+//   state. `row.row` is the original spreadsheet row
+//   NUMBER — shown to the user and used as the wire correlation token for one
+//   request.
+// • A "result" is one Edge Function outcome (session state: `results`). The
+//   server echoes `row`; stampResultIds joins each response back to the rows
+//   that were SENT on the wire and stamps the row's `id` onto the result before
+//   it enters state (the reducer's RECEIVE_RESULTS enforces this). Results the
+//   server invented for rows we no longer hold get an `orphan-…` id.
+// • Every result↔row join is `result.id === row.id` — no row-number or email
+//   matching. Email stays mutable and non-unique; row numbers stay display-only
+//   after the send.
+// • `_rowId` on display-error entries is the backing row's `id` (null for
+//   orphans), so render code can get back to the editable row exactly.
+// • `row.editedSinceCheck` marks rows changed since the last server check; the
+//   Needs-attention list is derived from it (see buildRosterDisplayErrors) —
+//   there is no sticky error-id state.
 function rosterReasonLabel(reason){
   const labels={
     invalid_email:"Invalid email",
@@ -1896,29 +1900,11 @@ function rosterErrorReasonLabel(reason,result={}){
 }
 
 function rosterServerErrorForRow(row,errors){
-  return errors.find(r=>r.row===row.row||(row.email&&r.email===row.email));
+  return errors.find(r=>r.id===row.id);
 }
 
 function rosterRowIsResolved(row,grouped){
-  return grouped.created.some(r=>r.row===row.row)||grouped.duplicates.some(r=>r.row===row.row)||grouped.emailFailures.some(r=>r.row===row.row);
-}
-
-function collectRosterErrorRowIds(rows,results,dryRun){
-  const ids=new Set();
-  rows.filter(r=>r.clientStatus==="invalid").forEach(r=>ids.add(r.id));
-  groupRosterResults(results,dryRun).errors.forEach(r=>{
-    const row=rows.find(x=>x.row===r.row||(r.email&&x.email===r.email));
-    if(row)ids.add(row.id);
-  });
-  return ids;
-}
-
-function pruneResolvedErrorRowIds(ids,rows,results,dryRun){
-  const grouped=groupRosterResults(results,dryRun);
-  return ids.filter(id=>{
-    const row=rows.find(r=>r.id===id);
-    return row&&!rosterRowIsResolved(row,grouped);
-  });
+  return grouped.created.some(r=>r.id===row.id)||grouped.duplicates.some(r=>r.id===row.id)||grouped.emailFailures.some(r=>r.id===row.id);
 }
 
 function rosterDisplayName(row){
@@ -1956,43 +1942,30 @@ function rosterErrorEntryForRow(row,serverErr,edited){
   return{...base,reason:"pending_recheck",status:"pending_recheck"};
 }
 
-function buildRosterDisplayErrors(rows,results,dryRun,errorRowIds,editedErrorRowIds){
+// Needs-attention membership is derived, not stored: a row belongs when it is
+// client-invalid, has a server-error result (joined by id), or was edited since
+// the last check — unless a success result already resolved it.
+function buildRosterDisplayErrors(rows,results,dryRun){
   const grouped=groupRosterResults(results,dryRun);
-  const byId=new Map();
-  const editedSet=new Set(editedErrorRowIds);
+  const entries=[];
 
-  const addEntry=(id,entry)=>{
-    if(byId.has(id))return;
-    const row=rows.find(r=>r.id===id);
-    if(row&&rosterRowIsResolved(row,grouped))return;
-    byId.set(id,entry);
-  };
-
-  errorRowIds.forEach(id=>{
-    const row=rows.find(r=>r.id===id);
-    if(!row||rosterRowIsResolved(row,grouped))return;
+  rows.forEach(row=>{
+    if(rosterRowIsResolved(row,grouped))return;
     const serverErr=rosterServerErrorForRow(row,grouped.errors);
-    addEntry(id,rosterErrorEntryForRow(row,serverErr,editedSet.has(id)));
+    if(row.clientStatus!=="invalid"&&!serverErr&&!row.editedSinceCheck)return;
+    entries.push(rosterErrorEntryForRow(row,serverErr,!!row.editedSinceCheck));
   });
 
-  rows.filter(r=>r.clientStatus==="invalid").forEach(row=>{
-    addEntry(row.id,rosterErrorEntryForRow(row,rosterServerErrorForRow(row,grouped.errors),editedSet.has(row.id)));
-  });
-
+  const rowIds=new Set(rows.map(row=>row.id));
   grouped.errors.forEach(r=>{
-    const row=rows.find(x=>x.row===r.row||(r.email&&x.email===r.email));
-    if(row){
-      if(!byId.has(row.id))addEntry(row.id,rosterErrorEntryForRow(row,r,editedSet.has(row.id)));
-      return;
-    }
-    byId.set(`orphan-${r.row}-${r.email}`,{...r,_rowId:null});
+    if(!rowIds.has(r.id))entries.push({...r,_rowId:null});
   });
 
-  return[...byId.values()].sort((a,b)=>a.row-b.row);
+  return entries.sort((a,b)=>a.row-b.row);
 }
 
 function rosterResultDisplayName(result,previewRows){
-  const preview=previewRows.find(r=>r.row===result.row||r.email===result.email);
+  const preview=previewRows.find(r=>r.id===result.id);
   if(preview)return[preview.first_name,preview.last_name].filter(Boolean).join(" ");
   if(result.existing_name)return result.existing_name;
   if(result.roster_name)return result.roster_name;
@@ -2067,42 +2040,6 @@ function downloadRosterTemplate(){
   URL.revokeObjectURL(url);
 }
 
-function RosterPastePanel({onAdd}){
-  const[expanded,setExpanded]=useState(false);
-  const[value,setValue]=useState("");
-
-  function addRows(){
-    if(!value.trim())return;
-    if(onAdd(value)){
-      setValue("");
-      setExpanded(false);
-    }
-  }
-
-  return(
-    <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,overflow:"hidden"}}>
-      <button type="button" aria-expanded={expanded} onClick={()=>setExpanded(prev=>!prev)} style={{width:"100%",display:"flex",justifyContent:"space-between",gap:16,alignItems:"center",padding:"16px 18px",background:C.surface,border:"none",fontFamily:"inherit",textAlign:"left",cursor:"pointer"}}>
-        <div>
-          <div style={{fontSize:14,fontWeight:800,color:C.ink}}>Copying and pasting?</div>
-          <div style={{fontSize:12,color:C.sub,marginTop:3}}>Paste several names and emails at once.</div>
-        </div>
-        <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke={C.muted} strokeWidth={2} style={{transform:expanded?"rotate(180deg)":"none",transition:"transform .15s ease",flexShrink:0}}><polyline points="6 9 12 15 18 9"/></svg>
-      </button>
-      {expanded&&(
-        <div style={{padding:"0 18px 18px",borderTop:`1px solid ${C.border}`}}>
-          <label style={{display:"block",fontSize:11,fontWeight:800,color:C.ink,marginTop:14}}>Paste bin
-            <textarea value={value} onChange={e=>setValue(e.target.value)} rows={6} autoFocus placeholder={"Full Name, Email, Role, Team, Grade, DOB\nJordan Lee, jordan@example.com, user, Varsity, Junior, 2008-05-14\nCasey Smith, casey@example.com, admin, JV, Senior, 2007-10-03"} style={{...rosterFieldInputStyle,display:"block",resize:"vertical",marginTop:7,lineHeight:1.5}}/>
-          </label>
-          <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"center",marginTop:9,flexWrap:"wrap"}}>
-            <span style={{fontSize:11,color:C.muted}}>Headers are optional. CSV, copied table columns, and Name &lt;email&gt; lines are supported.</span>
-            <button type="button" onClick={addRows} disabled={!value.trim()} style={{background:value.trim()?C.lime:C.surface,color:value.trim()?C.ink:C.muted,border:`1px solid ${value.trim()?C.limeDim:C.border}`,borderRadius:8,padding:"8px 13px",fontFamily:"inherit",fontWeight:800,cursor:value.trim()?"pointer":"default"}}>Add pasted people</button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function RosterUploadView({organization,teams,onImported}) {
   const fileRef=useRef(null);
   const readyRef=useRef(null);
@@ -2111,17 +2048,8 @@ function RosterUploadView({organization,teams,onImported}) {
   const membersRef=useRef(null);
   const errorsRef=useRef(null);
   const scrollAnimationRef=useRef(null);
-  const[step,setStep]=useState("pick");
-  const[entryMethod,setEntryMethod]=useState(null);
-  const[fileName,setFileName]=useState("");
-  const[rows,setRows]=useState([]);
-  const[results,setResults]=useState([]);
-  const[resultsDryRun,setResultsDryRun]=useState(true);
-  const[errorRowIds,setErrorRowIds]=useState([]);
-  const[editedErrorRowIds,setEditedErrorRowIds]=useState([]);
-  const[recheckingRowIds,setRecheckingRowIds]=useState([]);
-  const[recentlyMoved,setRecentlyMoved]=useState(null);
-  const[error,setError]=useState("");
+  const[session,dispatch]=useReducer(rosterSessionReducer,initialRosterSession);
+  const{step,entryMethod,fileName,rows,results,resultsDryRun,error,recentlyMoved,recheckingRowIds}=session;
   const[dragActive,setDragActive]=useState(false);
   const[uploading,setUploading]=useState(false);
   const[progress,setProgress]=useState(null);
@@ -2141,8 +2069,8 @@ function RosterUploadView({organization,teams,onImported}) {
     :groupedResults.wouldAttach.length?"Existing accounts to attach":"Existing accounts attached";
   const orgName=organization?.name||"your organization";
   const displayErrors=useMemo(
-    ()=>buildRosterDisplayErrors(rows,results,resultsDryRun,errorRowIds,editedErrorRowIds),
-    [rows,results,resultsDryRun,errorRowIds,editedErrorRowIds]
+    ()=>buildRosterDisplayErrors(rows,results,resultsDryRun),
+    [rows,results,resultsDryRun]
   );
   const pendingServerCheckRows=useMemo(()=>{
     const problemIds=new Set(displayErrors.map(result=>result._rowId).filter(Boolean));
@@ -2158,7 +2086,7 @@ function RosterUploadView({organization,teams,onImported}) {
 
   useEffect(()=>{
     if(!recentlyMoved)return;
-    const timer=setTimeout(()=>setRecentlyMoved(null),4000);
+    const timer=setTimeout(()=>dispatch({type:"SET_RECENTLY_MOVED",value:null}),4000);
     return()=>clearTimeout(timer);
   },[recentlyMoved]);
 
@@ -2196,19 +2124,12 @@ function RosterUploadView({organization,teams,onImported}) {
   }
 
   function rowForResult(result){
-    if(result._rowId)return rows.find(r=>r.id===result._rowId);
-    return rows.find(r=>r.row===result.row||(result.email&&r.email===result.email));
+    return rows.find(r=>r.id===(result._rowId??result.id));
   }
 
   async function handleFile(file){
     if(!file)return;
-    setEntryMethod("file");
-    setError("");
-    setResults([]);
-    setErrorRowIds([]);
-    setEditedErrorRowIds([]);
-    setRecheckingRowIds([]);
-    setRecentlyMoved(null);
+    dispatch({type:"BEGIN_FILE"});
     try{
       const workbook=XLSX.read(await file.arrayBuffer(),{type:"array",raw:true});
       const sheet=workbook.Sheets[workbook.SheetNames[0]];
@@ -2220,164 +2141,79 @@ function RosterUploadView({organization,teams,onImported}) {
       const ready=detectedMapping.email!==""&&(detectedMapping.first_name!==""||detectedMapping.full_name!=="");
       if(!ready)throw new Error("Could not recognize Email and Full Name columns. Rename the spreadsheet headers and upload it again.");
       const built=validateRosterRows(buildRosterRows(nonEmpty,detectedIndex,detectedMapping));
-      setFileName(file.name);
-      setRows(built);
-      setStep("results");
+      dispatch({type:"FILE_READY",fileName:file.name,rows:built});
       const uploadRows=built.filter(r=>r.clientStatus==="valid");
       if(uploadRows.length)await runUpload(true,uploadRows,false);
     }catch(e){
-      setError(e.message||"Could not parse file");
+      dispatch({type:"SET_ERROR",message:e.message||"Could not parse file"});
     }
   }
 
   function startManualEntry(){
-    setEntryMethod("manual");
-    setFileName("Manual entries");
-    setRows([buildManualRosterRow({},1)]);
-    setResults([]);
-    setErrorRowIds([]);
-    setEditedErrorRowIds([]);
-    setRecheckingRowIds([]);
-    setRecentlyMoved(null);
-    setError("");
+    dispatch({type:"START_MANUAL"});
     setProgress(null);
-    setStep("manual");
   }
 
   function updateManualRow(id,field,value){
-    setRows(prev=>prev.map(row=>row.id===id?{...row,[field]:value}:row));
+    dispatch({type:"UPDATE_MANUAL_ROW",id,field,value});
   }
 
   function addManualRow(){
-    setRows(prev=>{
-      const rowNumber=Math.max(0,...prev.map(row=>row.row))+1;
-      return[...prev,buildManualRosterRow({},rowNumber)];
-    });
+    dispatch({type:"ADD_MANUAL_ROW"});
   }
 
   function removeManualRow(id){
-    setRows(prev=>prev.length===1?prev:prev.filter(row=>row.id!==id));
+    dispatch({type:"REMOVE_MANUAL_ROW",id});
   }
-
-  function addPastedRows(value){
-    setError("");
-    const populatedRows=rows.filter(row=>row.email||row.full_name);
-    const startingRow=Math.max(0,...populatedRows.map(row=>row.row))+1;
-    const pastedRows=buildPastedRosterRows(value,startingRow);
-    if(!pastedRows.length){
-      setError("Paste at least one name and email address");
-      return false;
-    }
-    setRows([...populatedRows,...pastedRows]);
-    return true;
-  }
-
 
   async function reviewManualRows(){
-    setError("");
     const built=rows
       .map(row=>buildManualRosterRow(row,row.row))
       .filter(row=>row.email||row.full_name);
     if(!built.length){
-      setError("Add at least one person before checking the roster");
+      dispatch({type:"SET_ERROR",message:"Add at least one person before checking the roster"});
       return;
     }
     const checked=validateRosterRows(built);
-    setRows(checked);
-    setStep("results");
+    dispatch({type:"SET_ROWS",rows:checked,step:"results"});
     const uploadRows=checked.filter(row=>row.clientStatus==="valid");
     if(uploadRows.length)await runUpload(true,uploadRows,false);
   }
 
   function updateRow(id,field,value){
-    setErrorRowIds(prev=>prev.includes(id)?prev:[...prev,id]);
-    setEditedErrorRowIds(prev=>prev.includes(id)?prev:[...prev,id]);
-    setRecentlyMoved(null);
-    setRows(prev=>validateRosterRows(prev.map(r=>{
-      if(r.id!==id)return r;
-      const next={...r,[field]:field==="email"?value.toLowerCase():value};
-      if(field==="full_name"){
-        const split=splitRosterFullName(next.full_name);
-        next.first_name=split.first_name;
-        next.last_name=split.last_name;
-      }
-      return next;
-    }),results));
+    dispatch({type:"UPDATE_ROW",id,field,value});
   }
 
   function removeRow(id){
-    const target=rows.find(r=>r.id===id);
-    if(!target)return;
-    const remainingResults=results.filter(result=>!rosterResultMatchesRow(result,target));
-    const remainingRows=validateRosterRows(rows.filter(row=>row.id!==id),remainingResults);
-    const resolvedDuplicateIds=new Set(remainingRows
-      .filter(row=>row.clientStatus==="valid"&&rows.find(previous=>previous.id===row.id)?.clientReason==="duplicate_in_file")
-      .map(row=>row.id));
-    setRows(remainingRows);
-    setResults(remainingResults);
-    setErrorRowIds(prev=>prev.filter(rowId=>rowId!==id&&!resolvedDuplicateIds.has(rowId)));
-    setEditedErrorRowIds(prev=>prev.filter(rowId=>rowId!==id&&!resolvedDuplicateIds.has(rowId)));
-    setRecheckingRowIds(prev=>prev.filter(x=>x!==id));
-    setRecentlyMoved(prev=>prev?{
-      ...prev,
-      createdIds:prev.createdIds.filter(x=>x!==id),
-      duplicateIds:prev.duplicateIds.filter(x=>x!==id),
-    }:null);
+    dispatch({type:"REMOVE_ROW",id});
   }
 
   function removeAllProblemRows(){
-    const problemIds=new Set(displayErrors.map(row=>row._rowId).filter(Boolean));
-    const problemRowNumbers=new Set(displayErrors.map(row=>row.row));
-    const problemEmails=new Set(displayErrors.map(row=>row.email).filter(Boolean));
-    const remainingResults=results.filter(result=>
-      !problemRowNumbers.has(result.row)&&!problemEmails.has(result.email)
-    );
-    setRows(prev=>validateRosterRows(prev.filter(row=>
-      !problemIds.has(row.id)&&
-      !problemRowNumbers.has(row.row)&&
-      !problemEmails.has(row.email)
-    ),remainingResults));
-    setResults(remainingResults);
-    setErrorRowIds(prev=>prev.filter(id=>!problemIds.has(id)));
-    setEditedErrorRowIds(prev=>prev.filter(id=>!problemIds.has(id)));
-    setRecheckingRowIds(prev=>prev.filter(id=>!problemIds.has(id)));
-    setRecentlyMoved(null);
-    setError("");
-  }
-
-  function syncErrorRowIdsAfterCheck(currentRows,allResults,dryRun){
-    setErrorRowIds(prev=>{
-      const merged=new Set([...prev,...collectRosterErrorRowIds(currentRows,allResults,dryRun)]);
-      return pruneResolvedErrorRowIds([...merged],currentRows,allResults,dryRun);
+    dispatch({
+      type:"REMOVE_PROBLEM_ROWS",
+      rowIds:displayErrors.map(entry=>entry._rowId).filter(Boolean),
+      orphanResultIds:displayErrors.filter(entry=>!entry._rowId).map(entry=>entry.id).filter(Boolean),
     });
-    setEditedErrorRowIds(prev=>prev.filter(id=>{
-      const row=currentRows.find(r=>r.id===id);
-      if(!row)return false;
-      return!rosterRowIsResolved(row,groupRosterResults(allResults,dryRun));
-    }));
   }
 
   async function runUpload(dryRun,sourceRows,merge=false){
     if(!organization?.id){
-      setError("No organization selected");
+      dispatch({type:"SET_ERROR",message:"No organization selected"});
       return;
     }
     const uploadRows=(sourceRows||rows).filter(r=>r.clientStatus==="valid");
     if(!uploadRows.length){
-      setError("No valid roster rows to upload");
+      dispatch({type:"SET_ERROR",message:"No valid roster rows to upload"});
       return;
     }
     if(!dryRun&&!window.confirm(`Create or attach ${uploadRows.length} roster users? New users will receive an invitation email.`))return;
 
-    setError("");
+    dispatch({type:"BEGIN_UPLOAD",dryRun});
     setUploading(true);
-    setResultsDryRun(dryRun);
-    setStep("results");
     const allResults=[];
     const assumedExistingTeamNames=new Set();
     const chunks=[];
     for(let i=0;i<uploadRows.length;i+=40)chunks.push(uploadRows.slice(i,i+40));
-    const combineResults=incoming=>merge?mergeRosterResults(results,incoming,uploadRows):[...incoming];
 
     for(let i=0;i<chunks.length;i++){
       const chunk=chunks[i];
@@ -2389,7 +2225,7 @@ function RosterUploadView({organization,teams,onImported}) {
             dry_run:dryRun,
             team_id:null,
             assumed_existing_team_names:dryRun?[...assumedExistingTeamNames]:undefined,
-            rows:chunk.map(({row,email,first_name,last_name,role,date_of_birth,grade,team})=>({row,email,first_name,last_name,role,date_of_birth,grade,team})),
+            rows:chunk.map(({id,row,email,first_name,last_name,role,date_of_birth,grade,team})=>({id,row,email,first_name,last_name,role,date_of_birth,grade,team})),
           },
         });
         if(invokeError)throw invokeError;
@@ -2406,51 +2242,46 @@ function RosterUploadView({organization,teams,onImported}) {
         const failure=await classifyRosterUploadFailure(e,dryRun);
         if(dryRun||failure.indeterminate){
           allResults.push(...chunk.map(r=>({
+            id:r.id,
             row:r.row,
             email:r.email,
             status:"error",
             reason:failure.reason,
           })));
         }
-        setError(failure.indeterminate
+        dispatch({type:"SET_ERROR",message:failure.indeterminate
           ?`Upload stopped. Users in rows ${chunk[0].row}-${chunk.at(-1).row} may have been created. Re-run a dry check to see current state.`
           :failure.message
-        );
+        });
         if(!dryRun)break;
       }
     }
 
     setProgress({batch:chunks.length,total:chunks.length,processed:allResults.length});
-    const finalResults=combineResults(allResults);
-    setResults(finalResults);
+    const stamped=stampResultIds(allResults,uploadRows);
+    dispatch({type:"RECEIVE_RESULTS",results:stamped,dryRun,merge,sourceRows:uploadRows});
     setUploading(false);
-    setRows(currentRows=>{
-      const revalidated=validateRosterRows(currentRows,finalResults);
-      syncErrorRowIdsAfterCheck(revalidated,finalResults,dryRun);
-      return revalidated;
-    });
     if(!dryRun)onImported?.();
-    return allResults;
+    return stamped;
   }
 
   function showMovedRows(checkedRows,checkedResults){
-    const rowsByNumber=new Map(checkedRows.map(row=>[row.row,row]));
+    const checkedRowIds=new Set(checkedRows.map(row=>row.id));
     const createdIds=[];
     const duplicateIds=[];
     checkedResults.forEach(result=>{
-      const id=rowsByNumber.get(result.row)?.id;
-      if(!id)return;
-      if(result.status==="would_create"||result.status==="invited")createdIds.push(id);
-      if(["would_attach","attached","already_member"].includes(result.status))duplicateIds.push(id);
+      if(!checkedRowIds.has(result.id))return;
+      if(result.status==="would_create"||result.status==="invited")createdIds.push(result.id);
+      if(["would_attach","attached","already_member"].includes(result.status))duplicateIds.push(result.id);
     });
     if(!createdIds.length&&!duplicateIds.length)return;
-    setRecentlyMoved({
+    dispatch({type:"SET_RECENTLY_MOVED",value:{
       createdIds,
       duplicateIds,
       createdCount:createdIds.length,
       duplicateCount:duplicateIds.length,
       createdLabel:checkedResults.some(result=>result.status==="would_create")?"Will be invited":"Invited",
-    });
+    }});
   }
 
   async function recheckErrorRows(){
@@ -2458,47 +2289,34 @@ function RosterUploadView({organization,teams,onImported}) {
       displayErrors.filter(r=>r.reason==="pending_recheck"||r.status==="pending_recheck").map(r=>r._rowId).filter(Boolean)
     );
     if(!targetIds.size){
-      setError("Fix rows until they show Ready to recheck, then try again");
+      dispatch({type:"SET_ERROR",message:"Fix rows until they show Ready to recheck, then try again"});
       return;
     }
 
     const revalidated=validateRosterRows(rows,results);
-    setRows(revalidated);
-    setErrorRowIds(prev=>{
-      const merged=new Set([...prev,...targetIds]);
-      return[...merged];
-    });
+    dispatch({type:"SET_ROWS",rows:revalidated});
 
     const stillInvalid=revalidated.filter(r=>targetIds.has(r.id)&&r.clientStatus==="invalid");
     const readyToCheck=revalidated.filter(r=>targetIds.has(r.id)&&r.clientStatus==="valid");
 
     if(!readyToCheck.length){
-      setError(stillInvalid.length?"Fix the highlighted rows before rechecking":"No rows to recheck");
+      dispatch({type:"SET_ERROR",message:stillInvalid.length?"Fix the highlighted rows before rechecking":"No rows to recheck"});
       return;
     }
 
-    setError(stillInvalid.length?`${stillInvalid.length} row(s) still need fixes. Rechecking ${readyToCheck.length} valid row(s)...`:"");
-    setRecentlyMoved(null);
-    setRecheckingRowIds(readyToCheck.map(r=>r.id));
+    dispatch({type:"SET_ERROR",message:stillInvalid.length?`${stillInvalid.length} row(s) still need fixes. Rechecking ${readyToCheck.length} valid row(s)...`:""});
+    dispatch({type:"SET_RECENTLY_MOVED",value:null});
+    dispatch({type:"SET_RECHECKING",ids:readyToCheck.map(r=>r.id)});
     try{
       const checkedResults=await runUpload(true,readyToCheck,true);
       showMovedRows(readyToCheck,checkedResults||[]);
     }finally{
-      setRecheckingRowIds([]);
+      dispatch({type:"SET_RECHECKING",ids:[]});
     }
   }
 
   function resetUpload(){
-    setStep("pick");
-    setEntryMethod(null);
-    setFileName("");
-    setRows([]);
-    setResults([]);
-    setErrorRowIds([]);
-    setEditedErrorRowIds([]);
-    setRecheckingRowIds([]);
-    setRecentlyMoved(null);
-    setError("");
+    dispatch({type:"RESET"});
     setProgress(null);
   }
 
@@ -2527,7 +2345,7 @@ function RosterUploadView({organization,teams,onImported}) {
             <button type="button" onClick={startManualEntry} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:C.radius,padding:"42px 28px",textAlign:"center",cursor:"pointer",fontFamily:"inherit"}}>
               <svg width={38} height={38} viewBox="0 0 24 24" fill="none" stroke={C.muted} strokeWidth={1.7} style={{margin:"0 auto 14px",display:"block"}}><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
               <div style={{fontSize:18,fontWeight:800,color:C.ink,marginBottom:6}}>Add people manually</div>
-              <div style={{fontSize:13,color:C.muted}}>Type entries or paste a list</div>
+              <div style={{fontSize:13,color:C.muted}}>Type entries one by one</div>
             </button>
           </div>
           <button type="button" onClick={downloadRosterTemplate} style={{marginTop:12,background:"none",border:"none",padding:"12px 0",fontFamily:"inherit",fontSize:24,fontWeight:700,color:C.sub,cursor:"pointer",textDecoration:"underline",textUnderlineOffset:3}}>
@@ -2576,9 +2394,8 @@ function RosterUploadView({organization,teams,onImported}) {
             </div>
             <button type="button" onClick={addManualRow} style={{marginTop:14,background:C.bg,color:C.ink,border:`1px solid ${C.border}`,borderRadius:8,padding:"9px 13px",fontFamily:"inherit",fontWeight:700,cursor:"pointer"}}>Add another person</button>
           </div>
-          <RosterPastePanel onAdd={addPastedRows}/>
           <div style={{display:"flex",justifyContent:"space-between",gap:10}}>
-            <button type="button" onClick={resetUpload} style={{background:C.bg,color:C.sub,border:`1px solid ${C.border}`,borderRadius:8,padding:"10px 14px",fontFamily:"inherit",cursor:"pointer"}}>Back</button>
+            <button type="button" onClick={resetUpload} style={{background:C.surface,color:C.ink,border:`1px solid ${C.border}`,borderRadius:8,padding:"10px 14px",fontFamily:"inherit",fontWeight:600,cursor:"pointer"}}>Back</button>
             <button type="button" onClick={reviewManualRows} style={{background:C.lime,color:C.ink,border:"none",borderRadius:8,padding:"10px 16px",fontFamily:"inherit",fontWeight:800,cursor:"pointer"}}>Check entries</button>
           </div>
         </div>
@@ -2596,7 +2413,7 @@ function RosterUploadView({organization,teams,onImported}) {
               </div>
             </div>
             <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-              <button onClick={resetUpload} disabled={uploading} style={{background:C.surface,color:C.ink,border:`1px solid ${C.border}`,borderRadius:8,padding:"9px 13px",fontFamily:"inherit",fontWeight:600,cursor:uploading?"default":"pointer"}}>{entryMethod==="manual"?"Start over":"Upload another file"}</button>
+              <button onClick={resetUpload} disabled={uploading} style={{background:C.surface,color:C.ink,border:`1px solid ${C.border}`,borderRadius:8,padding:"9px 13px",fontFamily:"inherit",fontWeight:600,cursor:uploading?"default":"pointer"}}>{entryMethod==="manual"?"Start over":"Upload more"}</button>
               <button onClick={()=>runUpload(false,validRows,false)} disabled={uploading||!validRows.length} style={{background:validRows.length&&!uploading?C.lime:C.bg,color:validRows.length&&!uploading?C.ink:C.muted,border:"none",borderRadius:8,padding:"9px 15px",fontFamily:"inherit",fontWeight:800,cursor:validRows.length&&!uploading?"pointer":"default"}}>
                 {uploading?"Working...":"Create & assign users"}
               </button>
@@ -2713,7 +2530,7 @@ function RosterUploadView({organization,teams,onImported}) {
                         const row=rowForResult(r);
                         const recentlyMovedHere=!!row&&recentlyMoved?.createdIds.includes(row.id);
                         return(
-                          <div key={`${r.row}-${r.email}-created`} style={{display:"grid",gridTemplateColumns:"1fr 1.2fr .85fr .55fr .65fr 40px",borderBottom:i<groupedResults.created.length-1?`1px solid ${C.border}`:"none",alignItems:"center",background:recentlyMovedHere?C.limeXl:"transparent"}}>
+                          <div key={r.id} style={{display:"grid",gridTemplateColumns:"1fr 1.2fr .85fr .55fr .65fr 40px",borderBottom:i<groupedResults.created.length-1?`1px solid ${C.border}`:"none",alignItems:"center",background:recentlyMovedHere?C.limeXl:"transparent"}}>
                             <div style={{padding:"9px 12px"}}>
                               <div style={{fontSize:13,color:C.ink}}>{rosterResultDisplayName(r,rows)}</div>
                               <div style={{fontSize:10,fontWeight:700,color:C.muted,marginTop:2}}>{r.status==="would_create"?"Will be invited":"Invited"}</div>
@@ -2723,7 +2540,7 @@ function RosterUploadView({organization,teams,onImported}) {
                             <div style={{padding:"9px 12px",fontSize:12,color:C.sub}}>{row?.grade||<span style={{color:C.muted}}>—</span>}</div>
                             <div style={{padding:"9px 12px",fontSize:12,color:C.sub}}>{row?.date_of_birth||<span style={{color:C.muted}}>—</span>}</div>
                             <div style={{padding:"4px"}}>
-                              {row&&<button onClick={()=>removeRow(row.id)} title="Remove row" style={{background:"none",border:"none",padding:6,cursor:"pointer",color:C.muted,display:"grid",placeItems:"center"}}><svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>}
+                              {row&&r.status==="would_create"&&<button onClick={()=>removeRow(row.id)} title="Remove row" style={{background:"none",border:"none",padding:6,cursor:"pointer",color:C.muted,display:"grid",placeItems:"center"}}><svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2}><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>}
                             </div>
                           </div>
                         );
@@ -2746,10 +2563,10 @@ function RosterUploadView({organization,teams,onImported}) {
                     </div>
                   </div>
                   <div style={{padding:"16px 18px 18px",display:"flex",flexDirection:"column",gap:10}}>
-                    {groupedResults.emailFailures.map((r,i)=>{
+                    {groupedResults.emailFailures.map(r=>{
                       const row=rowForResult(r);
                       return(
-                        <div key={`${r.row}-${r.email}-email-failed-${i}`} style={{padding:"12px 14px",background:C.bg,border:`1px solid ${C.border}`,borderRadius:C.radiusSm,display:"flex",justifyContent:"space-between",gap:12,alignItems:"start"}}>
+                        <div key={r.id} style={{padding:"12px 14px",background:C.bg,border:`1px solid ${C.border}`,borderRadius:C.radiusSm,display:"flex",justifyContent:"space-between",gap:12,alignItems:"start"}}>
                           <div>
                             <div style={{fontSize:13,fontWeight:700,color:C.ink}}>{r.email}</div>
                             <div style={{fontSize:12,color:C.sub,marginTop:3}}>{rosterResultDisplayName(r,rows)}</div>
@@ -2772,11 +2589,11 @@ function RosterUploadView({organization,teams,onImported}) {
                   </div>
                   <div style={{padding:"16px 18px 18px"}}>
                     <div style={{display:"flex",flexDirection:"column",gap:10}}>
-                      {groupedResults.duplicates.map((r,i)=>{
+                      {groupedResults.duplicates.map(r=>{
                         const row=rowForResult(r);
                         const recentlyMovedHere=!!row&&recentlyMoved?.duplicateIds.includes(row.id);
                         return(
-                          <div key={`${r.row}-${r.email}-dup-${i}`} style={{padding:"12px 14px",background:recentlyMovedHere?C.limeXl:C.bg,border:`1px solid ${recentlyMovedHere?C.limeDim:C.border}`,borderRadius:C.radiusSm,display:"flex",justifyContent:"space-between",gap:12,alignItems:"start"}}>
+                          <div key={r.id} style={{padding:"12px 14px",background:recentlyMovedHere?C.limeXl:C.bg,border:`1px solid ${recentlyMovedHere?C.limeDim:C.border}`,borderRadius:C.radiusSm,display:"flex",justifyContent:"space-between",gap:12,alignItems:"start"}}>
                             <div>
                               <div style={{fontSize:13,fontWeight:700,color:C.ink}}>{r.email}</div>
                               <div style={{fontSize:12,color:C.sub,marginTop:3}}>{rosterResultDisplayName(r,rows)}</div>
@@ -2817,7 +2634,7 @@ function RosterUploadView({organization,teams,onImported}) {
                     <div style={{display:"flex",flexDirection:"column",gap:12}}>
                       {displayErrors.map((r,i)=>{
                       const row=rowForResult(r);
-                      const errorKey=r._rowId||`orphan-${r.row}-${i}`;
+                      const errorKey=r._rowId||r.id||`orphan-${r.row}-${i}`;
                       if(!row){
                         return(
                           <div key={errorKey} style={{padding:"14px",background:sf(20),border:`1px solid ${sc(20)}33`,borderRadius:C.radiusSm}}>
@@ -2854,18 +2671,30 @@ function RosterUploadView({organization,teams,onImported}) {
                               </div>
                             </div>
                           )}
-                          <div style={{display:"grid",gridTemplateColumns:"1.4fr 1fr 100px",gap:8}}>
-                            <input value={row.email} onChange={e=>updateRow(row.id,"email",e.target.value)} style={rosterFieldInputStyle} placeholder="Email"/>
-                            <input value={row.full_name||rosterDisplayName(row)} onChange={e=>updateRow(row.id,"full_name",e.target.value)} style={rosterFieldInputStyle} placeholder="Full name"/>
-                            <select value={row.role} onChange={e=>updateRow(row.id,"role",e.target.value)} style={rosterFieldInputStyle}>
-                              <option value="user">user</option>
-                              <option value="admin">admin</option>
-                            </select>
+                          <div style={{display:"grid",gridTemplateColumns:"1.4fr 1fr 100px",gap:8,alignItems:"end"}}>
+                            <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Email
+                              <input value={row.email} onChange={e=>updateRow(row.id,"email",e.target.value)} style={{...rosterFieldInputStyle,marginTop:5}} placeholder="jordan@example.com"/>
+                            </label>
+                            <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Full name
+                              <input value={row.full_name||rosterDisplayName(row)} onChange={e=>updateRow(row.id,"full_name",e.target.value)} style={{...rosterFieldInputStyle,marginTop:5}} placeholder="Jordan Lee"/>
+                            </label>
+                            <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Role
+                              <select value={row.role} onChange={e=>updateRow(row.id,"role",e.target.value)} style={{...rosterFieldInputStyle,marginTop:5}}>
+                                <option value="user">user</option>
+                                <option value="admin">admin</option>
+                              </select>
+                            </label>
                           </div>
-                          <div style={{display:"grid",gridTemplateColumns:"minmax(140px,1fr) 110px 130px",gap:8,marginTop:8}}>
-                            <input value={row.team||""} onChange={e=>updateRow(row.id,"team",e.target.value)} list="roster-team-options" style={rosterFieldInputStyle} placeholder="Team"/>
-                            <input value={row.grade||""} onChange={e=>updateRow(row.id,"grade",e.target.value)} maxLength={24} style={rosterFieldInputStyle} placeholder="Grade"/>
-                            <input type="date" value={rosterDateValueForInput(row.date_of_birth)} onChange={e=>updateRow(row.id,"date_of_birth",e.target.value)} style={rosterFieldInputStyle} aria-label="Date of birth"/>
+                          <div style={{display:"grid",gridTemplateColumns:"minmax(140px,1fr) 110px 130px",gap:8,marginTop:8,alignItems:"end"}}>
+                            <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Team (optional)
+                              <input value={row.team||""} onChange={e=>updateRow(row.id,"team",e.target.value)} list="roster-team-options" style={{...rosterFieldInputStyle,marginTop:5}} placeholder="Varsity"/>
+                            </label>
+                            <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>Grade (optional)
+                              <input value={row.grade||""} onChange={e=>updateRow(row.id,"grade",e.target.value)} maxLength={24} style={{...rosterFieldInputStyle,marginTop:5}} placeholder="7 / Junior / etc"/>
+                            </label>
+                            <label style={{fontSize:10,fontWeight:800,color:C.muted,textTransform:"uppercase",letterSpacing:".05em"}}>DOB (optional)
+                              <input type="date" value={rosterDateValueForInput(row.date_of_birth)} onChange={e=>updateRow(row.id,"date_of_birth",e.target.value)} style={{...rosterFieldInputStyle,marginTop:5}}/>
+                            </label>
                           </div>
                           {invalidDob&&row.date_of_birth&&<div style={{marginTop:6,fontSize:11,color:C.sub}}>Uploaded DOB: <code style={{fontFamily:"ui-monospace,SFMono-Regular,Menlo,monospace",color:C.ink}}>{row.date_of_birth}</code></div>}
                           <div style={{marginTop:8}}>

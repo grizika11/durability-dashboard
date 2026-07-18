@@ -78,7 +78,7 @@ Ready-made tasks, roughly ordered by user impact. Verify anchors before editing.
 4. **Non-functional buttons**: WorkoutLibraryView "Send to Athlete"/"Open in Builder" (~L3111), UploadsView "Save as Block"/"Open in Builder" (~L1785) have no onClick; Builder/Upload "sends" are `setTimeout` fakes.
 5. **Off-token colors**: login/error red `#ef4444` (×4) instead of `sc()`'s `#dc2626`; team-tag text `#365314` (×3); equipment chips `#eff6ff`/`#1d4ed8`; inline `#16a34a`/`#dc2626` deltas bypassing `ST`; chart hexes (`#c8e64e`, `#fb923c`, `#16a34a`) hardcoded in props; duplicated `typeColors` literal (~L3062 and ~L3392).
 6. **Radius drift**: hardcoded 2–13px radii alongside the two tokens (login logo 13, TV tables 12, buttons flip 6/7/8/9). Letter-spacing on the uppercase-label recipe drifts `.04em`–`.08em`.
-7. **Unlabeled inputs**: AthleteList search/filters, roster inline edit fields, BuilderView target select — placeholder-only, no labels (accessibility).
+7. **Unlabeled inputs**: AthleteList search/filters, BuilderView target select — placeholder-only, no labels (accessibility). (Roster inline edit fields fixed — they now use the uppercase-label recipe.)
 8. **Score of 0 treated as "no score"**: `s?sc(s):C.muted` patterns (~L1267, L3503) — latent falsy bug.
 9. **Naming collision**: nav "Roster" (real import) vs Programs → "Uploads" (fake workout parser) — users will conflate them.
 10. **Misc**: `fadeIn`/`spin` keyframes each defined twice; stray empty div in TeamsView insight card (~L1334); VideoCard placeholder is a literal `"?"` glyph; Analytics/Sessions render their h1 only when org-scoped.

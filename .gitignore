@@ -3,3 +3,10 @@ dist/
 .env
 .env.local
 .vercel
+
+# Supabase CLI local state
+supabase/.temp/
+
+# Editor / code-review tooling
+.agents/
+skills-lock.json

@@ -25,6 +25,8 @@ src/
 └── lib/
     ├── rosterParse.js        # Pure roster parsing and validation helpers
     ├── rosterParse.test.js   # Vitest helper coverage
+    ├── rosterSession.js      # Pure roster upload session reducer
+    ├── rosterSession.test.js # Vitest reducer coverage
     └── supabase.js           # Supabase client
 ```
 
@@ -39,7 +41,7 @@ Keep dashboard logic in this single file while the product is in active iteratio
 3. Supabase hooks
 4. Assessment and athlete views
 5. Program, team, builder, library, and upload views
-6. Roster upload state/UI (`RosterUploadView`; pure helpers live in `src/lib/rosterParse.js`)
+6. Roster upload state/UI (`RosterUploadView`; pure helpers live in `src/lib/rosterParse.js`, session state in `src/lib/rosterSession.js`)
 7. Analytics, progress, sessions, and TV display
 8. Team-management views
 9. Authentication and the root `App` shell
@@ -57,7 +59,7 @@ Keep dashboard logic in this single file while the product is in active iteratio
 
 - Assessment/athlete: `Spark`, `Ring`, `AngleRow`, `MovCard`, `AssessmentDetail`, `AssessmentsTab`, `OverviewTab`, `AthleteDetail`, `AthleteList`, `OrgEmptyPanel`
 - Programs/library/uploads: `ProgramsTab`, `TeamsView`, `BuilderView`, `VideoCard`, `LibraryView`, `UploadsView`
-- Roster: `RosterPastePanel`, `RosterUploadView`
+- Roster: `RosterUploadView`
 - Analytics/sessions: `AnalyticsTab`, `ProgressTab`, `BuilderModal`, `SendModal`, `WorkoutLibraryView`, `SessionsTab`, `TVDisplay`
 - Team management: `TeamRoster`, `AllAthletesPanel`, `TeamsPage`
 - Shell/auth: `LoginScreen`, `App`
@@ -133,7 +135,7 @@ Related program schema includes `programs → program_weeks → program_workouts
 
 ## Roster Upload
 
-`RosterUploadView` accepts CSV/XLS/XLSX files through SheetJS or lets an administrator enter several people manually. `RosterPastePanel` is a separate disclosure component labeled "Copying and pasting?" that expands to accept pasted CSV, copied table columns, and `Name <email>` lines; headers are optional. Both entry paths produce the same roster row model, validate rows, dry-run imports, then invoke the `roster-upload` Edge Function in chunks of 40. Manual entry requires a full name and email and defaults the role to `user` (role is edited per row). Grade, DOB, and team are optional. DOB is normalized to ISO from common spreadsheet formats; grade remains free text (max 24 characters); a team comes from each row's Team field (there is no batch team dropdown). The server confirms that team assignments stay inside the target organization and creates named teams only inside that organization. The error review can remove every problem row at once or recheck all corrected rows. The picker also offers a downloadable CSV template with the recognized headers. There is no manual column-mapping UI for uploaded files: if `Email` plus a name column cannot be recognized, the upload fails with an actionable error telling the admin to rename the spreadsheet headers. Files without a `Role` column import every row as `user`. Results render as three tinted-header section cards with count pills, fronted by clickable jump chips for Needs attention, Will be created, and Already in organization.
+`RosterUploadView` accepts CSV/XLS/XLSX files through SheetJS or lets an administrator enter several people manually. Both entry paths produce the same roster row model, validate rows, dry-run imports, then invoke the `roster-upload` Edge Function in chunks of 40. Manual entry requires a full name and email and defaults the role to `user` (role is edited per row). Grade, DOB, and team are optional. DOB is normalized to ISO from common spreadsheet formats; grade remains free text (max 24 characters); a team comes from each row's Team field (there is no batch team dropdown). The server confirms that team assignments stay inside the target organization and creates named teams only inside that organization. The error review can remove every problem row at once or recheck all corrected rows. The picker also offers a downloadable CSV template with the recognized headers. There is no manual column-mapping UI for uploaded files: if `Email` plus a name column cannot be recognized, the upload fails with an actionable error telling the admin to rename the spreadsheet headers. Files without a `Role` column import every row as `user`. Results render as three tinted-header section cards with count pills, fronted by clickable jump chips for Needs attention, Will be created, and Already in organization.
 
 The roster uses a full-name-only model while retaining legacy first/last-name spreadsheet columns. No schema migration is involved:
 
@@ -144,7 +146,7 @@ The roster uses a full-name-only model while retaining legacy first/last-name sp
 - Existing first-name and last-name spreadsheet columns remain supported for backward compatibility.
 - This intentionally means a name such as `Aung San` is stored as `Aung` / `San`. It displays correctly and the Edge Function's display-name fallback permits differently partitioned existing accounts to attach. True partition fidelity requires the deferred schema migration.
 
-The pure roster helpers are extracted into `src/lib/rosterParse.js` so Vitest can exercise them without importing the side-effect-heavy dashboard module. This is the approved exception to the single-file dashboard rule. Preserve:
+The pure roster helpers are extracted into `src/lib/rosterParse.js`, and the roster session reducer into `src/lib/rosterSession.js`, so Vitest can exercise them without importing the side-effect-heavy dashboard module. These are the two approved exceptions to the single-file dashboard rule. Preserve:
 
 - `normalizeRosterHeader`
 - `normalizeRosterDob(value)`
@@ -154,9 +156,14 @@ The pure roster helpers are extracted into `src/lib/rosterParse.js` so Vitest ca
 - `rosterCell`
 - `buildManualRosterRow(values, rowNumber)`
 - `buildRosterTemplateCsv()`
-- `buildPastedRosterRows(value, startingRowNumber)`
 - `buildRosterRows`
 - `validateRosterRows(rows, existingResults)`
+- `stampResultIds(results, rows)`
+- `rosterSessionReducer(state, action)` and `initialRosterSession`
+
+### Roster session identity model
+
+Each roster row gets a stable client `id` at construction (`row-N` for file rows, `manual-N` for manual entries) that is never rewritten once the row enters state. Server results identify themselves by spreadsheet `row` number on the wire; `stampResultIds(results, rows)` joins each response back to the rows that were sent in that request and stamps the row's `id` onto every result before it enters state (the reducer's `RECEIVE_RESULTS` enforces this; unmatched results get an `orphan-…` id). Every result↔row join is `result.id === row.id` — never row number or email. The request payload also carries `id` as an ignored passthrough for forward compatibility; the Edge Function tolerates unknown row fields. Needs-attention membership is derived (client-invalid, server-error by id, or `row.editedSinceCheck` and not resolved) — there is no sticky error-id state. When touching these joins, stamp against the rows that were sent on the wire, not later-edited live rows, and do not reintroduce row-number/email fallback matching.
 
 Roster rows carry `full_name` alongside the derived `first_name`/`last_name`, `date_of_birth`, `grade`, and `team`; the error editor edits the full name and re-derives the stored parts. `validateRosterRows(rows, existingResults)` also prevents an edited email from colliding with another file row or an existing result from the current upload session, and rejects malformed/future DOBs. An actual import can invite or attach accounts and safely assign a team. New users receive a one-time invitation code and must choose a password in the iOS app; no plaintext or temporary password is returned. Treat changes to this flow, team RLS, roster RPCs, and Edge Function service-role behavior as auth/security-relevant.
 
@@ -168,7 +175,7 @@ Root `App` state includes:
 - Organization-scoped `athletes` and `teams`
 - `nav`, athlete list/detail selection, and `savedWorkouts`
 
-Navigation is local state, not React Router routes. `RosterUploadView` stays mounted inside a hidden shell when another navigation item is active so an in-progress roster session survives navigation; signing out still unmounts the authenticated app and clears it. Clicking the Roster nav item while it is already active remounts the view (via a `key` bump) to restart the flow at the picker, mirroring how the Athletes item resets to the list view. Important nested state includes builder/send modal targets, roster upload progress/results, team drag/drop state, and session drill-down state.
+Navigation is local state, not React Router routes. `RosterUploadView` stays mounted inside a hidden shell when another navigation item is active so an in-progress roster session survives navigation; signing out still unmounts the authenticated app and clears it. Clicking the Roster nav item while it is already active remounts the view (via a `key` bump) to restart the flow at the picker, mirroring how the Athletes item resets to the list view. Roster session truth (step, rows, results, error, recheck/recently-moved state) lives in `useReducer(rosterSessionReducer, initialRosterSession)`; UI-ephemeral roster state (drag hover, uploading flag, batch progress, scroll refs) stays in component `useState`/`useRef`. Other important nested state includes builder/send modal targets, team drag/drop state, and session drill-down state.
 
 ## Development Guardrails
 
@@ -209,7 +216,7 @@ Navigation is local state, not React Router routes. `RosterUploadView` stays mou
 
 ## Verification
 
-Vitest covers the pure roster parser and validator. `npm test` and `npm run build` are the automated gates.
+Vitest covers the pure roster parser/validator and the roster session reducer. `npm test` and `npm run build` are the automated gates.
 
 For every change:
 
@@ -230,7 +237,7 @@ npm run preview
 
 ## When Making Changes
 
-1. Make dashboard feature changes in `src/DurabilityDashboard.jsx`; keep pure roster parsing/validation helpers in the approved `src/lib/rosterParse.js` exception.
+1. Make dashboard feature changes in `src/DurabilityDashboard.jsx`; keep pure roster parsing/validation helpers in `src/lib/rosterParse.js` and the roster session reducer in `src/lib/rosterSession.js` (the two approved exceptions).
 2. Keep new dashboard components in the same file.
 3. Add constants near related constants.
 4. Reuse `C`, `ST`, and existing helpers.
@@ -239,7 +246,7 @@ npm run preview
 
 ## What Not to Do
 
-- Do not split dashboard components out of `DurabilityDashboard.jsx` during active iteration. Pure roster parsing/validation helpers remain in the approved `src/lib/rosterParse.js` exception.
+- Do not split dashboard components out of `DurabilityDashboard.jsx` during active iteration. Pure roster parsing/validation helpers remain in `src/lib/rosterParse.js` and the roster session reducer in `src/lib/rosterSession.js` (the two approved exceptions).
 - Do not add Tailwind, CSS modules, or an icon library.
 - Do not use emoji in the UI.
 - Do not add route-based navigation inside the dashboard.

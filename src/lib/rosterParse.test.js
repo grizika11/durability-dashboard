@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   autoMapRosterColumns,
   buildManualRosterRow,
-  buildPastedRosterRows,
   buildRosterRows,
   buildRosterTemplateCsv,
   classifyRosterUploadFailure,
@@ -15,22 +14,23 @@ import {
   rosterCell,
   rosterResultMatchesRow,
   splitRosterFullName,
+  stampResultIds,
   validateRosterRows,
 } from "./rosterParse";
 
 describe("classifyRosterUploadFailure", () => {
-  it("keeps the smoke-test row-limit rejection determinate", async () => {
+  it("keeps preflight fence rejections determinate", async () => {
     const error = {
       message: "Edge Function returned a non-2xx status code",
       context: new Response(JSON.stringify({
-        error: "smoke_test_single_row_only",
-      }), { status: 400 }),
+        error: "organization_not_allowed",
+      }), { status: 403 }),
     };
 
     await expect(classifyRosterUploadFailure(error, false)).resolves.toEqual({
       indeterminate: false,
-      reason: "smoke_test_single_row_only",
-      message: "Production smoke testing accepts exactly one user at a time.",
+      reason: "organization_not_allowed",
+      message: "Roster uploads are not enabled for this organization.",
     });
   });
 
@@ -289,96 +289,6 @@ describe("buildRosterTemplateCsv", () => {
   });
 });
 
-describe("buildPastedRosterRows", () => {
-  it("parses CSV rows with recognized headers and quoted names", () => {
-    expect(buildPastedRosterRows([
-      "Full Name,Email,Role",
-      '\"Guerrero Rodriguez, Maria\", MARIA@EXAMPLE.COM, admin',
-      "Cher,cher@example.com,user",
-    ].join("\n"))).toEqual([
-      {
-        id: "manual-1",
-        row: 1,
-        email: "maria@example.com",
-        first_name: "Maria",
-        last_name: "Guerrero Rodriguez",
-      full_name: "Guerrero Rodriguez, Maria",
-      role: "admin",
-      date_of_birth: "",
-      grade: "",
-      team: "",
-      },
-      {
-        id: "manual-2",
-        row: 2,
-        email: "cher@example.com",
-        first_name: "Cher",
-        last_name: "",
-      full_name: "Cher",
-      role: "user",
-      date_of_birth: "",
-      grade: "",
-      team: "",
-      },
-    ]);
-  });
-
-  it("parses tabular rows without headers and honors the starting row", () => {
-    expect(buildPastedRosterRows([
-      "Aung San\taung@example.com\tuser",
-      "Jason Hong\tjason@example.com\tadmin",
-    ].join("\n"), 4)).toEqual([
-      expect.objectContaining({
-        id: "manual-4",
-        row: 4,
-        full_name: "Aung San",
-        email: "aung@example.com",
-        role: "user",
-      }),
-      expect.objectContaining({
-        id: "manual-5",
-        row: 5,
-        full_name: "Jason Hong",
-        email: "jason@example.com",
-        role: "admin",
-      }),
-    ]);
-  });
-
-  it("extracts an email from a plain-text contact line", () => {
-    expect(buildPastedRosterRows(
-      "Jordan Lee <JORDAN@EXAMPLE.COM>",
-    )[0]).toMatchObject({
-      full_name: "Jordan Lee",
-      email: "jordan@example.com",
-      role: "user",
-    });
-  });
-
-  it("retains malformed rows for normal validation", () => {
-    const [row] = validateRosterRows(buildPastedRosterRows(
-      "Missing Email,not-an-email,user",
-    ));
-    expect(row).toMatchObject({
-      full_name: "Missing Email",
-      email: "not-an-email",
-      clientReason: "invalid_email",
-    });
-  });
-
-  it("carries optional roster data when a pasted table has headers", () => {
-    expect(buildPastedRosterRows([
-      "Participant,Email Addr,Class,DOB,Group",
-      "Jordan Lee,jordan@example.com,Junior,5/14/08,Varsity",
-    ].join("\n"))[0]).toMatchObject({
-      full_name: "Jordan Lee",
-      grade: "Junior",
-      date_of_birth: "2008-05-14",
-      team: "Varsity",
-    });
-  });
-});
-
 describe("validateRosterRows", () => {
   const validRow = {
     id: "row-2",
@@ -420,8 +330,9 @@ describe("validateRosterRows", () => {
     ]);
   });
 
-  it("detects an email belonging to another existing result row", () => {
+  it("detects an email belonging to another person's existing result", () => {
     const [result] = validateRosterRows([validRow], [{
+      id: "row-9",
       row: 9,
       email: "VALID@EXAMPLE.COM",
       status: "would_create",
@@ -430,8 +341,20 @@ describe("validateRosterRows", () => {
     expect(result.clientReason).toBe("duplicate_in_file");
   });
 
+  it("flags a different person's result even at the same row number", () => {
+    const [result] = validateRosterRows([validRow], [{
+      id: "manual-9",
+      row: 2,
+      email: "valid@example.com",
+      status: "would_create",
+    }]);
+
+    expect(result.clientReason).toBe("duplicate_in_file");
+  });
+
   it("does not collide with the same row's existing result", () => {
     const [result] = validateRosterRows([validRow], [{
+      id: "row-2",
       row: 2,
       email: "valid@example.com",
       status: "would_create",
@@ -472,7 +395,7 @@ describe("roster review row identity", () => {
     );
   });
 
-  it("matches cached results only when both row number and email match", () => {
+  it("matches cached results by stable id, not row number or email", () => {
     const row = {
       ...validRow,
       id: "row-2",
@@ -480,23 +403,73 @@ describe("roster review row identity", () => {
       clientStatus: "valid",
       clientReason: null,
     };
-    const partialMatches = [{
+    const otherPersonResults = [{
+      id: "row-9",
       row: 2,
       email: "other@example.com",
     }, {
+      id: "row-9",
       row: 9,
       email: row.email,
     }];
 
-    expect(rosterResultMatchesRow(partialMatches[0], row)).toBe(false);
-    expect(rosterResultMatchesRow(partialMatches[1], row)).toBe(false);
-    expect(getRosterRowsPendingServerCheck([row], partialMatches)).toEqual([
+    expect(rosterResultMatchesRow(otherPersonResults[0], row)).toBe(false);
+    expect(rosterResultMatchesRow(otherPersonResults[1], row)).toBe(false);
+    expect(getRosterRowsPendingServerCheck([row], otherPersonResults)).toEqual([
       row,
     ]);
     expect(rosterResultMatchesRow({
-      row: row.row,
-      email: row.email,
+      id: row.id,
+      row: 9,
+      email: "renamed@example.com",
     }, row)).toBe(true);
+  });
+
+  it("keeps an edited row matched to its result so it is not pending again (Finding 3)", () => {
+    const invited = {
+      ...validRow,
+      clientStatus: "valid",
+      clientReason: null,
+    };
+    const results = stampResultIds(
+      [{ row: 2, email: invited.email, status: "invited" }],
+      [invited],
+    );
+    const edited = { ...invited, email: "changed@example.com" };
+
+    expect(getRosterRowsPendingServerCheck([edited], results)).toEqual([]);
+  });
+});
+
+describe("stampResultIds", () => {
+  const sentRows = [
+    { id: "row-2", row: 2, email: "a@example.com" },
+    { id: "manual-3", row: 3, email: "b@example.com" },
+  ];
+
+  it("stamps each result with the id of the sent row it came from", () => {
+    const stamped = stampResultIds([
+      { row: 2, email: "a@example.com", status: "invited" },
+      { row: 3, email: "b@example.com", status: "error" },
+    ], sentRows);
+
+    expect(stamped.map((result) => result.id)).toEqual(["row-2", "manual-3"]);
+  });
+
+  it("leaves an existing id untouched", () => {
+    const stamped = stampResultIds([
+      { id: "row-99", row: 2, email: "a@example.com" },
+    ], sentRows);
+
+    expect(stamped[0].id).toBe("row-99");
+  });
+
+  it("falls back to an orphan id when no sent row matches", () => {
+    const stamped = stampResultIds([
+      { row: 8, email: "ghost@example.com", status: "error" },
+    ], sentRows);
+
+    expect(stamped[0].id).toBe("orphan-8-ghost@example.com");
   });
 });
 
@@ -532,15 +505,16 @@ describe("roster result grouping", () => {
 
   it("groups merged real-import and dry-recheck outcomes by status", () => {
     const previous = [
-      { row: 2, email: "alice@example.com", status: "invited" },
-      { row: 3, email: "attached@example.com", status: "attached" },
-      { row: 4, email: "mail-failed@example.com", status: "created_email_failed" },
-      { row: 5, email: "bob@example.com", status: "invalid" },
+      { id: "row-2", row: 2, email: "alice@example.com", status: "invited" },
+      { id: "row-3", row: 3, email: "attached@example.com", status: "attached" },
+      { id: "row-4", row: 4, email: "mail-failed@example.com", status: "created_email_failed" },
+      { id: "row-5", row: 5, email: "bob@example.com", status: "invalid" },
     ];
     const incoming = [
-      { row: 5, email: "bob@example.com", status: "would_create" },
+      { id: "row-5", row: 5, email: "bob@example.com", status: "would_create" },
     ];
     const merged = mergeRosterResults(previous, incoming, [{
+      id: "row-5",
       row: 5,
       email: "bob@example.com",
     }]);
@@ -568,20 +542,40 @@ describe("roster result grouping", () => {
 describe("mergeRosterResults", () => {
   it("preserves completed real-import outcomes while replacing rechecked rows", () => {
     const previous = [
-      { row: 2, email: "invited@example.com", status: "invited" },
-      { row: 3, email: "mail-failed@example.com", status: "created_email_failed" },
-      { row: 4, email: "fixed@example.com", status: "invalid" },
+      { id: "row-2", row: 2, email: "invited@example.com", status: "invited" },
+      { id: "row-3", row: 3, email: "mail-failed@example.com", status: "created_email_failed" },
+      { id: "row-4", row: 4, email: "fixed@example.com", status: "invalid" },
     ];
     const incoming = [
-      { row: 4, email: "fixed@example.com", status: "would_create" },
+      { id: "row-4", row: 4, email: "fixed@example.com", status: "would_create" },
     ];
 
     expect(mergeRosterResults(previous, incoming, [{
+      id: "row-4",
       row: 4,
       email: "fixed@example.com",
     }])).toEqual([
       previous[0],
       previous[1],
+      incoming[0],
+    ]);
+  });
+
+  it("keeps an untouched row's result when a rechecked row shares its email (Finding 4)", () => {
+    const previous = [
+      { id: "row-2", row: 2, email: "shared@example.com", status: "invited" },
+      { id: "row-3", row: 3, email: "other@example.com", status: "invalid" },
+    ];
+    const incoming = [
+      { id: "row-3", row: 3, email: "shared@example.com", status: "invalid" },
+    ];
+
+    expect(mergeRosterResults(previous, incoming, [{
+      id: "row-3",
+      row: 3,
+      email: "shared@example.com",
+    }])).toEqual([
+      previous[0],
       incoming[0],
     ]);
   });
