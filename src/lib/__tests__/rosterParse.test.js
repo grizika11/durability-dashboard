@@ -16,7 +16,7 @@ import {
   splitRosterFullName,
   stampResultIds,
   validateRosterRows,
-} from "./rosterParse";
+} from "../rosterParse";
 
 describe("classifyRosterUploadFailure", () => {
   it("keeps preflight fence rejections determinate", async () => {

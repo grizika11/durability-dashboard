@@ -18,33 +18,72 @@ React + Vite coaching dashboard for the Durability iOS app. Organization adminis
 
 ```text
 src/
-├── main.jsx                  # React root, ErrorBoundary, and BrowserRouter
-├── App.jsx                   # Mounts DurabilityDashboard
-├── DurabilityDashboard.jsx  # Main application (~4,100 lines)
-├── index.css                 # Imported global/reset styles
-└── lib/
-    ├── rosterParse.js        # Pure roster parsing and validation helpers
-    ├── rosterParse.test.js   # Vitest helper coverage
-    ├── rosterSession.js      # Pure roster upload session reducer
-    ├── rosterSession.test.js # Vitest reducer coverage
-    └── supabase.js           # Supabase client
+├── main.jsx                        # React root, ErrorBoundary, and BrowserRouter
+├── App.jsx                         # Mounts DurabilityDashboard
+├── DurabilityDashboard.jsx         # Main application (~3,400 lines)
+├── index.css                       # Imported global/reset styles
+├── services/                       # SDK setup and external API integrations
+│   └── supabase.js                 # Supabase client
+├── lib/                            # Pure helpers — no React, no side effects
+│   ├── theme.js                    # Shared design tokens (C, sc, sf)
+│   ├── rosterParse.js              # Roster parsing and validation helpers
+│   └── __tests__/
+│       └── rosterParse.test.js     # Vitest helper coverage
+├── features/roster/                # Roster domain logic and its components
+│   ├── rosterSession.js            # Roster upload session reducer
+│   ├── useRosterUpload.js          # Session state + every roster action
+│   ├── useSectionScroll.js         # Smooth scroll-to-section behavior
+│   ├── rosterDisplayErrors.js      # Needs-attention derivation (identity model)
+│   ├── rosterLabels.js             # All user-facing roster copy
+│   ├── rosterFileImport.js         # Spreadsheet → validated rows
+│   ├── rosterUploadService.js      # Chunked roster-upload Edge Function calls
+│   ├── rosterTemplate.js           # CSV template download
+│   ├── rosterStyles.js             # Shared roster field styling
+│   ├── components/                 # Roster step and section components
+│   │   ├── RosterPickerStep.jsx
+│   │   ├── RosterManualEntryStep.jsx
+│   │   ├── RosterResultsStep.jsx
+│   │   ├── RosterJumpChips.jsx
+│   │   ├── RosterReadyToImportSection.jsx
+│   │   ├── RosterCreatedSection.jsx
+│   │   ├── RosterEmailFailuresSection.jsx
+│   │   ├── RosterDuplicatesSection.jsx
+│   │   ├── RosterErrorsSection.jsx
+│   │   ├── RosterErrorRowEditor.jsx
+│   │   ├── RosterTeamOutcome.jsx
+│   │   └── RosterTrashIcon.jsx
+│   └── __tests__/
+│       └── rosterSession.test.js   # Vitest reducer coverage
+└── pages/                          # Layout skeletons only — no logic
+    └── RosterUploadView.jsx        # Roster page: heading, datalist, step switch
 ```
 
 The live entry path is `main.jsx → App.jsx → DurabilityDashboard.jsx`. Dashboard navigation remains state-based; `BrowserRouter` is only a shell wrapper and there are no dashboard route definitions.
 
+### Layering
+
+Established by the roster feature and expected for anything extracted next:
+
+- `services/` — SDK setup and external API integration.
+- `lib/` — pure utility helpers, importable from anywhere.
+- `features/<domain>/` — domain-specific business logic, hooks, and the components that render it.
+- `pages/` — page structure and per-page layout skeleton only. A page wires a feature hook to feature components and holds no logic of its own.
+- Tests live in a `__tests__/` sub-folder beside the code they cover (Vitest's default glob finds them at any depth).
+
 ## Architecture: `DurabilityDashboard.jsx`
 
-Keep dashboard logic in this single file while the product is in active iteration. Its high-level order is:
+Keep remaining dashboard logic in this single file while the product is in active iteration. Its high-level order is:
 
 1. Imports and fallback/demo data
-2. Design tokens, status tokens, and helpers
+2. Status tokens and helpers (shared design tokens come from `src/lib/theme.js`)
 3. Supabase hooks
 4. Assessment and athlete views
 5. Program, team, builder, library, and upload views
-6. Roster upload state/UI (`RosterUploadView`; pure helpers live in `src/lib/rosterParse.js`, session state in `src/lib/rosterSession.js`)
-7. Analytics, progress, sessions, and TV display
-8. Team-management views
-9. Authentication and the root `App` shell
+6. Analytics, progress, sessions, and TV display
+7. Team-management views
+8. Authentication and the root `App` shell
+
+The roster importer is no longer in this file: the dashboard imports `RosterUploadView` from `src/pages/` and mounts it in the nav shell.
 
 ### Data hooks
 
@@ -59,7 +98,6 @@ Keep dashboard logic in this single file while the product is in active iteratio
 
 - Assessment/athlete: `Spark`, `Ring`, `AngleRow`, `MovCard`, `AssessmentDetail`, `AssessmentsTab`, `OverviewTab`, `AthleteDetail`, `AthleteList`, `OrgEmptyPanel`
 - Programs/library/uploads: `ProgramsTab`, `TeamsView`, `BuilderView`, `VideoCard`, `LibraryView`, `UploadsView`
-- Roster: `RosterUploadView`
 - Analytics/sessions: `AnalyticsTab`, `ProgressTab`, `BuilderModal`, `SendModal`, `WorkoutLibraryView`, `SessionsTab`, `TVDisplay`
 - Team management: `TeamRoster`, `AllAthletesPanel`, `TeamsPage`
 - Shell/auth: `LoginScreen`, `App`
@@ -109,7 +147,7 @@ const C = {
 
 ### Client
 
-`src/lib/supabase.js` requires `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` and fails closed when either is missing. Configure the intended local or hosted project explicitly before starting or building the dashboard. The anon key is browser-visible and is not a service-role secret.
+`src/services/supabase.js` requires `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` and fails closed when either is missing. Configure the intended local or hosted project explicitly before starting or building the dashboard. The anon key is browser-visible and is not a service-role secret.
 
 ### Tables and services used by the dashboard
 
@@ -146,11 +184,28 @@ The roster uses a full-name-only model while retaining legacy first/last-name sp
 - Existing first-name and last-name spreadsheet columns remain supported for backward compatibility.
 - This intentionally means a name such as `Aung San` is stored as `Aung` / `San`. It displays correctly and the Edge Function's display-name fallback permits differently partitioned existing accounts to attach. True partition fidelity requires the deferred schema migration.
 
-The pure roster helpers are extracted into `src/lib/rosterParse.js`, and the roster session reducer into `src/lib/rosterSession.js`, so Vitest can exercise them without importing the side-effect-heavy dashboard module. These are the two approved exceptions to the single-file dashboard rule. Preserve:
+### Roster module map
+
+The importer is split so each concern is findable and testable on its own. Nothing here imports the dashboard module.
+
+- `src/pages/RosterUploadView.jsx` — page skeleton: heading, the shared team `datalist`, the error banner, and the step switch. No logic.
+- `src/features/roster/useRosterUpload.js` — the whole session: reducer wiring, derived views, and every action (`handleFile`, `reviewManualRows`, `runUpload`, `recheckErrorRows`, row edit/remove, reset). The views render what it returns.
+- `src/features/roster/rosterSession.js` — the reducer itself; session truth.
+- `src/features/roster/rosterDisplayErrors.js` — `buildRosterDisplayErrors`; owns the identity model documented below.
+- `src/features/roster/rosterUploadService.js` — chunked Edge Function transport (`ROSTER_UPLOAD_CHUNK_SIZE`, `uploadRosterRows`). Dry runs continue past a failed chunk; a real import stops at the first failure.
+- `src/features/roster/rosterFileImport.js` — `parseRosterFile`: spreadsheet bytes to validated rows.
+- `src/features/roster/rosterLabels.js` — every user-facing roster string.
+- `src/features/roster/components/` — one component per step, one per results section.
+
+Pure parsing/validation helpers stay in `src/lib/rosterParse.js` so Vitest can exercise them without importing anything side-effect heavy. Preserve:
 
 - `normalizeRosterHeader`
 - `normalizeRosterDob(value)`
 - `splitRosterFullName(value)`
+- `rosterDisplayName(row)`
+- `rosterNormalizeName(value)`
+- `rosterTeamNameKey(value)`
+- `rosterDateValueForInput(value)`
 - `detectRosterHeaderRow`
 - `autoMapRosterColumns`
 - `rosterCell`
@@ -175,7 +230,7 @@ Root `App` state includes:
 - Organization-scoped `athletes` and `teams`
 - `nav`, athlete list/detail selection, and `savedWorkouts`
 
-Navigation is local state, not React Router routes. `RosterUploadView` stays mounted inside a hidden shell when another navigation item is active so an in-progress roster session survives navigation; signing out still unmounts the authenticated app and clears it. Clicking the Roster nav item while it is already active remounts the view (via a `key` bump) to restart the flow at the picker, mirroring how the Athletes item resets to the list view. Roster session truth (step, rows, results, error, recheck/recently-moved state) lives in `useReducer(rosterSessionReducer, initialRosterSession)`; UI-ephemeral roster state (drag hover, uploading flag, batch progress, scroll refs) stays in component `useState`/`useRef`. Other important nested state includes builder/send modal targets, team drag/drop state, and session drill-down state.
+Navigation is local state, not React Router routes. `RosterUploadView` stays mounted inside a hidden shell when another navigation item is active so an in-progress roster session survives navigation; signing out still unmounts the authenticated app and clears it. Clicking the Roster nav item while it is already active remounts the view (via a `key` bump) to restart the flow at the picker, mirroring how the Athletes item resets to the list view. Roster session truth (step, rows, results, error, recheck/recently-moved state) lives in `useReducer(rosterSessionReducer, initialRosterSession)` inside `useRosterUpload`; UI-ephemeral roster state stays in component `useState`/`useRef` — the uploading flag and batch progress in the hook, drag hover and the hidden file input in `RosterPickerStep`, and the section scroll refs in `RosterResultsStep`. Other important nested state includes builder/send modal targets, team drag/drop state, and session drill-down state.
 
 ## Development Guardrails
 
@@ -216,7 +271,7 @@ Navigation is local state, not React Router routes. `RosterUploadView` stays mou
 
 ## Verification
 
-Vitest covers the pure roster parser/validator and the roster session reducer. `npm test` and `npm run build` are the automated gates.
+Vitest covers the pure roster parser/validator (`src/lib/__tests__/`) and the roster session reducer (`src/features/roster/__tests__/`). `npm test` and `npm run build` are the automated gates. Neither exercises the roster views, so a manual smoke test of a touched roster screen is still required.
 
 For every change:
 
@@ -237,8 +292,8 @@ npm run preview
 
 ## When Making Changes
 
-1. Make dashboard feature changes in `src/DurabilityDashboard.jsx`; keep pure roster parsing/validation helpers in `src/lib/rosterParse.js` and the roster session reducer in `src/lib/rosterSession.js` (the two approved exceptions).
-2. Keep new dashboard components in the same file.
+1. Make dashboard feature changes in `src/DurabilityDashboard.jsx`; make roster changes in `src/features/roster/` and `src/pages/RosterUploadView.jsx`.
+2. Keep new dashboard components in the same file, unless you are extracting a whole feature — then follow the layering above.
 3. Add constants near related constants.
 4. Reuse `C`, `ST`, and existing helpers.
 5. Run the build and a manual smoke check before committing.
@@ -246,7 +301,9 @@ npm run preview
 
 ## What Not to Do
 
-- Do not split dashboard components out of `DurabilityDashboard.jsx` during active iteration. Pure roster parsing/validation helpers remain in `src/lib/rosterParse.js` and the roster session reducer in `src/lib/rosterSession.js` (the two approved exceptions).
+- Do not split individual dashboard components out of `DurabilityDashboard.jsx` piecemeal during active iteration. Extracting a whole feature is fine when it follows the layering above — the roster importer is the worked example. Do not leave a feature half-extracted.
+- Do not put an API client, or feature-specific business logic, in `src/lib/`. That folder is for pure helpers only.
+- Do not put logic in a `src/pages/` file. Pages define structure and layout; behavior belongs in a feature hook or component.
 - Do not add Tailwind, CSS modules, or an icon library.
 - Do not use emoji in the UI.
 - Do not add route-based navigation inside the dashboard.

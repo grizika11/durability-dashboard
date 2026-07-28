@@ -85,4 +85,4 @@ Ready-made tasks, roughly ordered by user impact. Verify anchors before editing.
 
 ## 5. Hard rules (from CLAUDE.md — non-negotiable)
 
-`C.*` tokens for shared colors (no new hardcoded hex) · score/status colors via `sc()`/`sf()`/`ST` · inline styles only (no Tailwind/CSS modules) · no emoji, no icon libraries — inline SVG matching neighbors · components stay in `DurabilityDashboard.jsx` (pure roster helpers in `src/lib/rosterParse.js` are the one exception) · `npm test` + `npm run build` before committing.
+`C.*` tokens for shared colors (no new hardcoded hex) · score/status colors via `sc()`/`sf()`/`ST` · inline styles only (no Tailwind/CSS modules) · no emoji, no icon libraries — inline SVG matching neighbors · dashboard components stay in `DurabilityDashboard.jsx`; the roster importer lives in `src/features/roster/` + `src/pages/RosterUploadView.jsx` · `npm test` + `npm run build` before committing.

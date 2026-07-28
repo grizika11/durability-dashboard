@@ -119,6 +119,38 @@ export function splitRosterFullName(value) {
   };
 }
 
+// Joins the stored name parts back into one display string. The inverse of
+// splitRosterFullName for rows whose full_name was never captured.
+export function rosterDisplayName(row) {
+  return [row.first_name, row.last_name].map((part) => part?.trim()).filter(
+    Boolean,
+  ).join(" ");
+}
+
+// Case- and whitespace-insensitive name key, for comparing a roster name
+// against an existing account name.
+export function rosterNormalizeName(value) {
+  return String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+// Same normalization for team names, so a dry run can recognize a team it
+// already decided to create.
+export function rosterTeamNameKey(value) {
+  return String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+// `<input type="date">` only accepts a valid ISO date; anything else must render
+// as empty so the original (bad) upload value stays visible elsewhere.
+export function rosterDateValueForInput(value) {
+  const normalized = String(value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return "";
+  const date = new Date(`${normalized}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) ||
+      date.toISOString().slice(0, 10) !== normalized
+    ? ""
+    : normalized;
+}
+
 export function detectRosterHeaderRow(rows) {
   let best = { index: 0, score: -1 };
   rows.slice(0, 10).forEach((row, index) => {

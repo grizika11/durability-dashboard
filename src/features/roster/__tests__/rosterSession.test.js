@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   getRosterRowsPendingServerCheck,
   validateRosterRows,
-} from "./rosterParse";
+} from "../../../lib/rosterParse";
 import {
   initialRosterSession,
   rosterSessionReducer,
-} from "./rosterSession";
+} from "../rosterSession";
 
 function makeRow(overrides = {}) {
   return {

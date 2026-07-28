@@ -5,7 +5,7 @@ import {
   splitRosterFullName,
   stampResultIds,
   validateRosterRows,
-} from "./rosterParse";
+} from "../../lib/rosterParse";
 
 // Roster session state. One identity rule: a person is a row `id`, assigned at
 // construction and never rewritten. Results are stamped with the sending row's
