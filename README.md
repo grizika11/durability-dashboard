@@ -17,7 +17,7 @@ npm run build
 
 ## Demo Access
 
-Password: `pilot2025`
+Sign in with a Supabase organization administrator account using a password or email code.
 
 ## Features
 
@@ -86,7 +86,7 @@ When ready to connect to real data:
    VITE_SUPABASE_ANON_KEY=your-anon-key
    ```
 
-3. Uncomment the code in `src/lib/supabase.js`
+3. Uncomment the code in `src/services/supabase.js`
 
 4. Update `App.jsx` to use Supabase Auth instead of demo password
 

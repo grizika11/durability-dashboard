@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from "react";
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from "recharts";
-import { supabase } from "./lib/supabase";
+import { supabase } from "./services/supabase";
+import { C, sc, sf } from "./lib/theme";
+import RosterUploadView from "./pages/RosterUploadView";
 
 // ─── FALLBACK DATA (used when Supabase is unavailable) ───────────────────────
 const FALLBACK_DB = {
@@ -88,14 +90,7 @@ const FALLBACK_DB = {
 };
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
-const C = {
-  bg:"#f5f5f2", surface:"#ffffff", border:"rgba(0,0,0,0.07)",
-  lime:"#c8e64e", limeXl:"#eaf5a8",
-  ink:"#18181b", sub:"#71717a", muted:"#a1a1aa",
-  radius:"18px", radiusSm:"10px",
-};
-const sc = s => s>=85?"#16a34a":s>=70?"#65a30d":s>=55?"#ca8a04":s>=40?"#ea580c":"#dc2626";
-const sf = s => sc(s)+"14";
+// `C`, `sc`, and `sf` are shared with the extracted views — see src/lib/theme.js.
 const pct = v => v==null?null:Math.round(parseFloat(v)*100);
 const fmt = iso => !iso?"—":new Date(iso).toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"});
 const fmtT = iso => !iso?"":new Date(iso).toLocaleTimeString("en-US",{hour:"2-digit",minute:"2-digit"});
@@ -176,7 +171,7 @@ function useAthletes(organizationId){
 
       const [{data:injRows},{data:teamsData},{data:teamMembers}]=await Promise.all([
         supabase.from("profile_injuries").select("profile_id,injuries(name)").in("profile_id",profileIds),
-        supabase.from("teams").select("id,name"),
+        supabase.from("teams").select("id,name").eq("organization_id",organizationId),
         supabase.from("team_members").select("team_id,profile_id").in("profile_id",profileIds),
       ]);
       const injuriesByProfile={};
@@ -346,28 +341,22 @@ function useAthleteAssessments(athleteId){
 
 function useTeams(organizationId){
   const[teams,setTeams]=useState([]);
-  useEffect(()=>{
+  async function load(){
     if(!organizationId){setTeams([]);return;}
-    async function load(){
-      const{data:orgProfiles}=await supabase
-        .from("profiles")
-        .select("id,organization_role")
-        .eq("organization_id",organizationId);
-      const adminIds=(orgProfiles||[]).filter(p=>p.organization_role==="admin").map(p=>p.id);
-      const athleteIds=await getOrgAthleteProfileIds(organizationId);
-
-      const{data:allTeams}=await supabase.from("teams").select("id,name,color,coach_id").order("name");
-      let memberTeamIds=[];
-      if(athleteIds.length){
-        const{data:tm}=await supabase.from("team_members").select("team_id").in("profile_id",athleteIds);
-        memberTeamIds=[...new Set((tm||[]).map(m=>m.team_id))];
-      }
-      const scoped=(allTeams||[]).filter(t=>adminIds.includes(t.coach_id)||memberTeamIds.includes(t.id));
-      setTeams(scoped);
+    const{data,error}=await supabase
+      .from("teams")
+      .select("id,name,color,organization_id")
+      .eq("organization_id",organizationId)
+      .order("name");
+    if(error){
+      console.error("Failed to load teams:",error.message||error);
+      setTeams([]);
+      return;
     }
-    load();
-  },[organizationId]);
-  return {teams,setTeams};
+    setTeams(data||[]);
+  }
+  useEffect(()=>{load();},[organizationId]);
+  return {teams,setTeams,reload:load};
 }
 
 const PORTAL_ACCESS_MESSAGES={
@@ -410,6 +399,8 @@ function useAuth(){
   const[loading,setLoading]=useState(true);
   const[portalError,setPortalError]=useState(null);
   const loginInProgress=useRef(false);
+  const verifiedPortalUserId=useRef(null);
+  const portalCheckUserId=useRef(null);
 
   async function verifyPortalAccess(userId,selectedOrg){
     const{data:prof,error}=await supabase
@@ -446,6 +437,7 @@ function useAuth(){
   async function assertPortalAccess(userId,selectedOrg){
     const result=await verifyPortalAccess(userId,selectedOrg);
     if(!result.ok){
+      verifiedPortalUserId.current=null;
       const msg=portalDeniedMessage(result);
       setPortalError(msg);
       await supabase.auth.signOut();
@@ -453,6 +445,7 @@ function useAuth(){
       throw new Error(msg);
     }
     setPortalError(null);
+    verifiedPortalUserId.current=userId;
     if(selectedOrg?.id)sessionStorage.setItem("dash_org_id",selectedOrg.id);
     setProfile(result.profile);
     setOrganization(result.organization);
@@ -461,11 +454,14 @@ function useAuth(){
   }
 
   async function loadOrgUser(user){
+    if(portalCheckUserId.current===user.id)return;
+    portalCheckUserId.current=user.id;
     try{
       const savedId=sessionStorage.getItem("dash_org_id");
       const selectedOrg=savedId?{id:savedId}:null;
       const result=await verifyPortalAccess(user.id,selectedOrg);
       if(!result.ok){
+        verifiedPortalUserId.current=null;
         setPortalError(portalDeniedMessage(result));
         await supabase.auth.signOut();
         sessionStorage.removeItem("dash_org_id");
@@ -475,9 +471,11 @@ function useAuth(){
         return;
       }
       setPortalError(null);
+      verifiedPortalUserId.current=user.id;
       setProfile(result.profile);
       setOrganization(result.organization);
     }catch(e){
+      verifiedPortalUserId.current=null;
       console.error("Portal access check failed:",e.message||e);
       setPortalError(e.message||"Failed to verify account");
       await supabase.auth.signOut();
@@ -486,7 +484,10 @@ function useAuth(){
       setProfile(null);
       setOrganization(null);
     }finally{
-      setLoading(false);
+      if(portalCheckUserId.current===user.id){
+        portalCheckUserId.current=null;
+        setLoading(false);
+      }
     }
   }
 
@@ -502,10 +503,20 @@ function useAuth(){
       if(!mounted)return;
       setSession(session);
       if(session){
-        if(loginInProgress.current)return;
+        if(
+          loginInProgress.current||
+          verifiedPortalUserId.current===session.user.id||
+          portalCheckUserId.current===session.user.id
+        )return;
         setLoading(true);
         loadOrgUser(session.user);
-      }else{setProfile(null);setOrganization(null);setLoading(false);}
+      }else{
+        verifiedPortalUserId.current=null;
+        portalCheckUserId.current=null;
+        setProfile(null);
+        setOrganization(null);
+        setLoading(false);
+      }
     });
     return()=>{mounted=false;subscription.unsubscribe();};
   },[]);
@@ -550,6 +561,8 @@ function useAuth(){
   }
 
   async function signOut(){
+    verifiedPortalUserId.current=null;
+    portalCheckUserId.current=null;
     sessionStorage.removeItem("dash_org_id");
     setPortalError(null);
     await supabase.auth.signOut();
@@ -2930,7 +2943,7 @@ function AllAthletesPanel({athletes,onDragStart}){
   );
 }
 
-function TeamsPage({teams,setTeams,athletes,reload,coachId}){
+function TeamsPage({teams,setTeams,athletes,reload,organization}){
   const[selectedTeam,setSelectedTeam]=useState(null);
   const[draggingAthlete,setDraggingAthlete]=useState(null);
   const[dragOverTeam,setDragOverTeam]=useState(null);
@@ -2943,9 +2956,9 @@ function TeamsPage({teams,setTeams,athletes,reload,coachId}){
   const showToast=msg=>{setToast(msg);setTimeout(()=>setToast(null),3000);};
 
   async function handleCreateTeam(){
-    if(!newTeamName.trim())return;
+    if(!newTeamName.trim()||!organization?.id)return;
     setSaving(true);
-    const{data,error}=await supabase.from("teams").insert({name:newTeamName.trim(),coach_id:coachId}).select().single();
+    const{data,error}=await supabase.from("teams").insert({name:newTeamName.trim(),organization_id:organization.id,coach_id:null}).select().single();
     if(!error&&data){setTeams(prev=>[...prev,data]);setSelectedTeam(data);}
     setNewTeamName("");setCreating(false);setSaving(false);
     if(!error) showToast(`Team "${data.name}" created`);
@@ -3299,7 +3312,7 @@ export default function App() {
   const [savedWorkouts, setSavedWorkouts] = useState([]);
   const contentRef = useRef(null);
   const {athletes,loading:athletesLoading,reload:reloadAthletes}=useAthletes(organization?.id);
-  const {teams,setTeams}=useTeams(organization?.id);
+  const {teams,setTeams,reload:reloadTeams}=useTeams(organization?.id);
 
   if (authLoading) {
     return (
@@ -3317,6 +3330,7 @@ export default function App() {
 
   const navItems = [
     {id:"athletes",label:"Athletes",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>},
+    {id:"roster",label:"Roster",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>},
     {id:"teams",label:"Teams",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><circle cx="12" cy="5" r="3"/><path d="M12 8v4"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M12 12l-7 4"/><path d="M12 12l7 4"/></svg>},
     {id:"programs",label:"Programs",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>},
     {id:"analytics",label:"Analytics",icon:<svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>},
@@ -3360,7 +3374,10 @@ export default function App() {
         </div>
       </aside>
       <main ref={contentRef} style={{ flex: 1, overflow: "auto", padding: 30 }}>
-        {nav === "teams"     && <TeamsPage teams={teams} setTeams={setTeams} athletes={athletes} reload={reloadAthletes} coachId={profile.id} />}
+        <div hidden={nav !== "roster"}>
+          <RosterUploadView organization={organization} teams={teams} onImported={()=>Promise.all([reloadAthletes(),reloadTeams()])} />
+        </div>
+        {nav === "teams"     && <TeamsPage teams={teams} setTeams={setTeams} athletes={athletes} reload={reloadAthletes} organization={organization} />}
         {nav === "programs"  && <ProgramsTab savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped />}
         {nav === "analytics" && <AnalyticsTab athletes={athletes} orgScoped />}
         {nav === "sessions"  && <SessionsTab athletes={athletes} teams={teams} orgScoped />}
