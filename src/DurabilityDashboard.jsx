@@ -3,6 +3,7 @@ import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, R
 import { supabase } from "./services/supabase";
 import { C, sc, sf } from "./lib/theme";
 import RosterUploadView from "./pages/RosterUploadView";
+import ImportedProgramsView from "./features/programs/ImportedProgramsView";
 import ProgramsView from "./features/programs/ProgramsView";
 import ProgramCalendarBuilder from "./features/programs/calendar/ProgramCalendarBuilder";
 import ProgramAssignView from "./features/programs/assign/ProgramAssignView";
@@ -1193,16 +1194,26 @@ const MOVEMENT_LIBRARY = [
 
 // ─── PROGRAMS TAB ─────────────────────────────────────────────────────────────
 function ProgramsTab({savedWorkouts,setSavedWorkouts,athletes,teams,orgScoped,organization}) {
-  const [subView, setSubView] = useState("imported");
+  const [subView, setSubView] = useState("programs");
+  const [builderDraftId, setBuilderDraftId] = useState(null);
+  const [assignProgramId, setAssignProgramId] = useState(null);
   const tabs = [
+    {id:"programs",label:"Programs"},
     {id:"imported",label:"Imported Programs"},
     {id:"teams",label:"Teams & Roster"},
     {id:"builder",label:"Workout Builder"},
-    {id:"assign",label:"Assign Program"},
     {id:"library",label:"Movement Library"},
     {id:"workout-library",label:"Workout Library"},
     {id:"uploads",label:"Uploads"},
   ];
+  const activeTab = subView === "assign" ? "programs" : subView;
+
+  function selectTab(id) {
+    if (id === "builder") setBuilderDraftId(null);
+    if (id === "assign") setAssignProgramId(null);
+    setSubView(id);
+  }
+
   return (
     <div>
       <div style={{marginBottom:24}}>
@@ -1211,15 +1222,46 @@ function ProgramsTab({savedWorkouts,setSavedWorkouts,athletes,teams,orgScoped,or
       </div>
       <div style={{display:"flex",gap:2,marginBottom:24,background:C.surface,borderRadius:C.radiusSm,padding:4,border:`1px solid ${C.border}`,width:"fit-content"}}>
         {tabs.map(t=>(
-          <button key={t.id} onClick={()=>setSubView(t.id)} style={{padding:"8px 18px",borderRadius:8,border:"none",cursor:"pointer",fontFamily:"inherit",fontSize:13,fontWeight:600,background:subView===t.id?C.lime:"transparent",color:subView===t.id?C.ink:C.sub,transition:"all .15s",whiteSpace:"nowrap"}}>
+          <button key={t.id} onClick={()=>selectTab(t.id)} style={{padding:"8px 18px",borderRadius:8,border:"none",cursor:"pointer",fontFamily:"inherit",fontSize:13,fontWeight:600,background:activeTab===t.id?C.lime:"transparent",color:activeTab===t.id?C.ink:C.sub,transition:"all .15s",whiteSpace:"nowrap"}}>
             {t.label}
           </button>
         ))}
       </div>
-      {subView==="imported" && <ProgramsView organization={organization}/>}
+      {subView==="programs" && (
+        <ProgramsView
+          organization={organization}
+          onOpenInBuilder={(draftId) => {
+            setBuilderDraftId(draftId);
+            setSubView("builder");
+          }}
+          onAssign={(programId) => {
+            setAssignProgramId(programId);
+            setSubView("assign");
+          }}
+        />
+      )}
+      {subView==="imported" && <ImportedProgramsView organization={organization}/>}
       {subView==="teams"   && <TeamsView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped={orgScoped}/>}
-      {subView==="builder" && <ProgramCalendarBuilder organization={organization}/>}
-      {subView==="assign" && <ProgramAssignView organization={organization} athletes={athletes}/>}
+      {subView==="builder" && (
+        <ProgramCalendarBuilder
+          key={builderDraftId || "latest"}
+          organization={organization}
+          initialDraftId={builderDraftId}
+          onAssignProgram={(programId) => {
+            setAssignProgramId(programId);
+            setSubView("assign");
+          }}
+        />
+      )}
+      {subView==="assign" && (
+        <ProgramAssignView
+          key={assignProgramId || "default"}
+          organization={organization}
+          athletes={athletes}
+          initialProgramId={assignProgramId}
+          onBack={() => selectTab("programs")}
+        />
+      )}
       {subView==="library" && <LibraryView/>}
       {subView==="workout-library" && <WorkoutLibraryView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts}/>}
       {subView==="uploads" && <UploadsView/>}

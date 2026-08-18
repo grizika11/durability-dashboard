@@ -43,6 +43,48 @@ function NumericField({ label, value, onChange, placeholder }) {
   );
 }
 
+/**
+ * Buffered text field for coach notes. The model trims on save, so a
+ * keystroke-committed controlled input would eat trailing spaces mid-word;
+ * buffer locally and commit on blur or Enter instead.
+ */
+function NoteField({ value, onCommit }) {
+  const [text, setText] = useState(value ?? "");
+  useEffect(() => {
+    setText(value ?? "");
+  }, [value]);
+  function commit() {
+    if ((value ?? "") !== text) onCommit(text);
+  }
+  return (
+    <label
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 4,
+        marginTop: 10,
+        width: "100%",
+      }}
+    >
+      <span style={{ fontSize: 11, color: C.sub, fontWeight: 600 }}>Note</span>
+      <input
+        type="text"
+        value={text}
+        placeholder="Cue or note for the athlete (optional)"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          }
+        }}
+        style={{ ...fieldInputStyle, padding: "6px 8px" }}
+      />
+    </label>
+  );
+}
+
 function InsertionLine() {
   return (
     <div
@@ -363,6 +405,10 @@ export default function ComponentDetailModal({
                         </div>
                       </div>
                     )}
+                    <NoteField
+                      value={item.prescription?.note ?? ""}
+                      onCommit={(v) => onUpdateItem?.(index, { note: v })}
+                    />
                   </div>
                 </div>
               );

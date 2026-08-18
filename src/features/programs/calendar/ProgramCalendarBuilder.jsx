@@ -5,16 +5,27 @@ import {
   primaryButtonStyle,
   secondaryButtonStyle,
 } from "../programStyles";
+import LibraryDetailModal from "./LibraryDetailModal";
 import ProgramCalendar from "./ProgramCalendar";
 import ProgramComponentLibrary from "./ProgramComponentLibrary";
 import {
   addComponentToDay,
   addComponentsToDay,
+  addExerciseToComponent,
+  addWeek,
+  absorbComponentIntoComponent,
   componentFromBlock,
   componentFromExercise,
   componentFromWorkout,
+  duplicateWeek,
+  extractItemToDay,
   moveComponent,
+  moveComponents,
+  moveItemToComponent,
   removeComponent,
+  removeComponentItem,
+  removeComponents,
+  removeWeek,
   setDayWorkoutTitle,
   setDraftName,
   summarizeDraft,
@@ -42,7 +53,7 @@ function selectedKeyFor(selection) {
  * Database-backed program calendar builder (format v2 authoring UI).
  * Assignment lives on a separate screen (WP8).
  */
-export default function ProgramCalendarBuilder({ organization }) {
+export default function ProgramCalendarBuilder({ organization, initialDraftId, onAssignProgram }) {
   const organizationId = organization?.id;
   const {
     draft,
@@ -53,7 +64,7 @@ export default function ProgramCalendarBuilder({ organization }) {
     error: draftError,
     save,
     setDraft,
-  } = useCalendarDraft(organizationId);
+  } = useCalendarDraft(organizationId, initialDraftId);
 
   const [tab, setTab] = useState("exercises");
   const [search, setSearch] = useState("");
@@ -64,12 +75,20 @@ export default function ProgramCalendarBuilder({ organization }) {
   const [workouts, setWorkouts] = useState([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [selection, setSelection] = useState(null);
+  const [inspecting, setInspecting] = useState(null);
   const [dragOverDay, setDragOverDay] = useState(null);
   const [insertAt, setInsertAt] = useState(null);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState(null);
   const [publishResult, setPublishResult] = useState(null);
+  const [placementNotice, setPlacementNotice] = useState(null);
+
+  useEffect(() => {
+    if (!placementNotice) return undefined;
+    const timer = setTimeout(() => setPlacementNotice(null), 5000);
+    return () => clearTimeout(timer);
+  }, [placementNotice]);
 
   const summary = useMemo(() => summarizeDraft(draft), [draft]);
   const hasComponents = summary.componentCount > 0;
@@ -152,22 +171,40 @@ export default function ProgramCalendarBuilder({ organization }) {
     };
   }, [organizationId, tab, search, sourceProgramId]);
 
-  function placeLibraryItem(dayNumber, tabId, item, insertAt) {
+  function placeLibraryItem(dayNumber, tabId, item, insertAt, groupOverride) {
     if (tabId === "exercises") {
-      setDraft(addComponentToDay(draft, dayNumber, componentFromExercise(item), insertAt));
-    } else if (tabId === "blocks") {
-      setDraft(addComponentToDay(draft, dayNumber, componentFromBlock(item), insertAt));
-    } else {
       setDraft(
-        addComponentsToDay(draft, dayNumber, componentFromWorkout(item), insertAt),
+        addComponentToDay(
+          draft,
+          dayNumber,
+          componentFromExercise(item),
+          insertAt,
+          groupOverride,
+        ),
+      );
+    } else if (tabId === "blocks") {
+      setDraft(
+        addComponentToDay(draft, dayNumber, componentFromBlock(item), insertAt, groupOverride),
+      );
+    } else {
+      const expanded = componentFromWorkout(item);
+      let next = addComponentsToDay(draft, dayNumber, expanded, insertAt);
+      const day = next.days.find((d) => d.day_number === dayNumber);
+      const workoutName = item.title || item.name || "";
+      if (workoutName && !(day?.workout_title || "").trim()) {
+        next = setDayWorkoutTitle(next, dayNumber, workoutName);
+      }
+      setDraft(next);
+      setPlacementNotice(
+        `Added "${workoutName || "Workout"}" to Day ${dayNumber} as a workout group — click it to expand and tweak individual blocks.`,
       );
     }
     setSelection(null);
   }
 
-  function handleDropComponent(dayNumber, payload, at) {
+  function handleDropComponent(dayNumber, payload, at, groupOverride) {
     if (!payload?.tab || !payload?.item) return;
-    placeLibraryItem(dayNumber, payload.tab, payload.item, at);
+    placeLibraryItem(dayNumber, payload.tab, payload.item, at, groupOverride);
   }
 
   function handleDayClick(dayNumber) {
@@ -250,6 +287,9 @@ export default function ProgramCalendarBuilder({ organization }) {
         </select>
         <span style={{ fontSize: 12, color: isSaved ? C.sub : C.muted }}>
           {draftLoading ? "Loading…" : isSaved ? "Saved" : "Unsaved"}
+          {summary.weekCount
+            ? ` · ${summary.weekCount} week${summary.weekCount === 1 ? "" : "s"} · ${summary.dayCount} days`
+            : ""}
           {summary.componentCount ? ` · ${summary.componentCount} components` : ""}
           {!hasComponents ? " · Add a component to publish" : ""}
         </span>
@@ -285,12 +325,36 @@ export default function ProgramCalendarBuilder({ organization }) {
         </div>
       )}
       {publishResult?.ok && (
-        <div style={{ fontSize: 12, color: C.sub }}>
-          Published program #{publishResult.program_id}
-          {publishResult.no_op ? " (already published)" : ""}
-          {" · "}
-          {publishResult.workout_count} workouts. Assign athletes from Assign Program.
+        <div style={{ fontSize: 12, color: C.sub, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span>
+            Published program #{publishResult.program_id}
+            {publishResult.no_op ? " (already published)" : ""}
+            {" · "}
+            {publishResult.workout_count} workouts.
+          </span>
+          {onAssignProgram && (
+            <button
+              type="button"
+              onClick={() => onAssignProgram(publishResult.program_id)}
+              style={{
+                padding: "4px 10px",
+                border: "none",
+                borderRadius: C.radiusSm,
+                fontFamily: "inherit",
+                fontSize: 12,
+                fontWeight: 600,
+                color: C.ink,
+                background: C.lime,
+                cursor: "pointer",
+              }}
+            >
+              Assign to athletes →
+            </button>
+          )}
         </div>
+      )}
+      {placementNotice && (
+        <div style={{ fontSize: 12, color: C.sub }}>{placementNotice}</div>
       )}
 
       <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
@@ -305,11 +369,15 @@ export default function ProgramCalendarBuilder({ organization }) {
           selectedKey={selectedKeyFor(selection)}
           loading={libraryLoading}
           onSelect={(item, tabId) => setSelection({ tab: tabId, item })}
+          onInspect={(item, tabId) => setInspecting({ tab: tabId, item })}
           onDragStart={(e, item, tabId) => {
             e.dataTransfer.setData(
               "application/x-program-component",
               JSON.stringify({ tab: tabId, item }),
             );
+            if (tabId === "exercises") {
+              e.dataTransfer.setData("application/x-program-library-exercise", "1");
+            }
             e.dataTransfer.effectAllowed = "copy";
           }}
         />
@@ -323,11 +391,17 @@ export default function ProgramCalendarBuilder({ organization }) {
             setInsertAt(at);
           }}
           onDropComponent={handleDropComponent}
-          onMoveInstance={(instanceId, dayNumber, at) => {
-            setDraft(moveComponent(draft, instanceId, dayNumber, at));
+          onMoveInstance={(instanceId, dayNumber, at, groupOverride) => {
+            setDraft(moveComponent(draft, instanceId, dayNumber, at, groupOverride));
+          }}
+          onMoveInstances={(ids, dayNumber, at) => {
+            setDraft(moveComponents(draft, ids, dayNumber, at));
           }}
           onRemoveInstance={(instanceId) => {
             setDraft(removeComponent(draft, instanceId));
+          }}
+          onRemoveInstances={(ids) => {
+            setDraft(removeComponents(draft, ids));
           }}
           onTitleChange={(dayNumber, title) => {
             setDraft(setDayWorkoutTitle(draft, dayNumber, title));
@@ -362,8 +436,81 @@ export default function ProgramCalendarBuilder({ organization }) {
           onReorderComponentItems={(instanceId, orderedIndices) => {
             setDraft(reorderComponentItems(draft, instanceId, orderedIndices));
           }}
+          onExtractItem={(instanceId, itemIndex, dayNumber, at, groupOverride) => {
+            try {
+              setDraft(
+                extractItemToDay(draft, instanceId, itemIndex, dayNumber, at, groupOverride),
+              );
+            } catch (e) {
+              console.warn(e);
+            }
+          }}
+          onMoveItemToComponent={(fromInstanceId, itemIndex, toInstanceId, insertItemAt) => {
+            try {
+              setDraft(
+                moveItemToComponent(draft, fromInstanceId, itemIndex, toInstanceId, insertItemAt),
+              );
+            } catch (e) {
+              console.warn(e);
+            }
+          }}
+          onAddExerciseToComponent={(instanceId, exercise, insertItemAt) => {
+            try {
+              setDraft(addExerciseToComponent(draft, instanceId, exercise, insertItemAt));
+            } catch (e) {
+              console.warn(e);
+            }
+          }}
+          onAbsorbComponent={(sourceInstanceId, targetInstanceId, insertItemAt) => {
+            try {
+              setDraft(
+                absorbComponentIntoComponent(
+                  draft,
+                  sourceInstanceId,
+                  targetInstanceId,
+                  insertItemAt,
+                ),
+              );
+            } catch (e) {
+              console.warn(e);
+            }
+          }}
+          onRemoveComponentItem={(instanceId, itemIndex) => {
+            try {
+              setDraft(removeComponentItem(draft, instanceId, itemIndex));
+            } catch (e) {
+              console.warn(e);
+            }
+          }}
+          onAddWeek={() => {
+            try {
+              setDraft(addWeek(draft));
+            } catch (e) {
+              console.warn(e);
+            }
+          }}
+          onDuplicateWeek={(weekNumber) => {
+            try {
+              setDraft(duplicateWeek(draft, weekNumber));
+            } catch (e) {
+              console.warn(e);
+            }
+          }}
+          onRemoveWeek={(weekNumber) => {
+            try {
+              setDraft(removeWeek(draft, weekNumber));
+            } catch (e) {
+              console.warn(e);
+            }
+          }}
         />
       </div>
+
+      <LibraryDetailModal
+        item={inspecting?.item || null}
+        tab={inspecting?.tab || null}
+        onClose={() => setInspecting(null)}
+      />
     </div>
   );
 }

@@ -3,16 +3,58 @@ import { fieldInputStyle, primaryButtonStyle, cardStyle } from "../programStyles
 import AthletePicker from "./components/AthletePicker";
 import AssignmentResults from "./components/AssignmentResults";
 import { useProgramAssign } from "./useProgramAssign";
+import { formatAssignProgramLabel, sourceChip } from "../programListModel";
+
+function SourceChip({ source }) {
+  const chip = sourceChip(source);
+  return (
+    <span
+      style={{
+        display: "inline-block",
+        fontSize: 10,
+        fontWeight: 700,
+        color: chip.color,
+        background: chip.background,
+        borderRadius: 4,
+        padding: "2px 6px",
+        marginLeft: 8,
+        whiteSpace: "nowrap",
+        lineHeight: 1.4,
+      }}
+    >
+      {chip.label}
+    </span>
+  );
+}
 
 /**
- * Mass-assign a published builder program to many athletes.
+ * Mass-assign a program (builder or imported) to many athletes.
  * Layout skeleton — logic lives in useProgramAssign / assignmentModel.
  */
-export default function ProgramAssignView({ organization, athletes }) {
-  const vm = useProgramAssign({ organization, athletes });
+export default function ProgramAssignView({ organization, athletes, initialProgramId, onBack }) {
+  const vm = useProgramAssign({ organization, athletes, initialProgramId });
 
   return (
     <div>
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          style={{
+            marginBottom: 12,
+            padding: 0,
+            border: "none",
+            background: "transparent",
+            fontFamily: "inherit",
+            fontSize: 13,
+            fontWeight: 500,
+            color: C.sub,
+            cursor: "pointer",
+          }}
+        >
+          ← Back to Programs
+        </button>
+      )}
       <div style={{ marginBottom: 20 }}>
         <h2 style={{ margin: "0 0 4px", fontSize: 22, fontWeight: 750, color: C.ink }}>
           {vm.assignCopy.title}
@@ -36,21 +78,33 @@ export default function ProgramAssignView({ organization, athletes }) {
         }}
       >
         <label style={{ display: "block" }}>
-          <div style={{ fontSize: 12, fontWeight: 650, color: C.ink, marginBottom: 6 }}>
+          <div
+            style={{
+              fontSize: 12,
+              fontWeight: 650,
+              color: C.ink,
+              marginBottom: 6,
+              display: "flex",
+              alignItems: "center",
+            }}
+          >
             {vm.assignCopy.pickProgram}
+            {vm.selectedProgram && <SourceChip source={vm.selectedProgram.source} />}
           </div>
           <select
             value={vm.programId}
             onChange={(e) => vm.setProgramId(e.target.value)}
             style={fieldInputStyle}
-            disabled={vm.loading || !vm.publishedPrograms.length}
+            disabled={vm.loading || !vm.programs.length}
           >
-            {!vm.publishedPrograms.length && (
-              <option value="">{vm.assignCopy.emptyPrograms}</option>
+            {!vm.programs.length && (
+              <option value="">
+                {vm.loading ? "Loading programs…" : vm.assignCopy.emptyPrograms}
+              </option>
             )}
-            {vm.publishedPrograms.map((p) => (
+            {vm.programs.map((p) => (
               <option key={p.program_id} value={p.program_id}>
-                {p.name || `Program ${p.program_id}`}
+                {formatAssignProgramLabel(p)}
               </option>
             ))}
           </select>

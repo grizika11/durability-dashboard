@@ -24,9 +24,24 @@ export function extractErrorCode(message) {
     "INVALID_MOVEMENT_REFERENCE",
     "PROGRAM_NOT_PUBLISHED",
     "PROGRAM_NOT_OWNED",
+    "PROGRAM_NOT_FOUND",
+    "PROGRAM_EMPTY",
+    "PROGRAM_TOO_LONG",
     "NO_ATHLETES_SELECTED",
   ];
   return codes.find((code) => message.includes(code)) || null;
+}
+
+/** Prefer the human text after `CODE: ` when the backend includes a known code. */
+export function userFacingRpcMessage(error) {
+  const message = error?.message || String(error || "Request failed");
+  const code = error?.code || extractErrorCode(message);
+  if (!code) return message;
+  const prefix = `${code}:`;
+  const idx = message.indexOf(prefix);
+  if (idx < 0) return message;
+  const rest = message.slice(idx + prefix.length).trim();
+  return rest || message;
 }
 
 export async function getProgramBuilderComponents(
@@ -123,6 +138,29 @@ export async function publishProgramDraft({
   return data;
 }
 
+export async function listProgramsForBuilder(organizationId) {
+  const { data, error } = await supabase.rpc("list_programs_for_builder", {
+    p_organization_id: organizationId,
+  });
+  if (error) throw rpcError(error, "Failed to list programs");
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.programs)) return data.programs;
+  return [];
+}
+
+export async function createDraftFromProgram(organizationId, programId, name) {
+  const args = {
+    p_organization_id: organizationId,
+    p_program_id: programId,
+  };
+  if (name != null && String(name).trim() !== "") {
+    args.p_name = name;
+  }
+  const { data, error } = await supabase.rpc("create_draft_from_program", args);
+  if (error) throw rpcError(error, "Failed to clone program");
+  return data;
+}
+
 export async function assignPublishedProgram({
   organizationId,
   programId,
@@ -136,6 +174,19 @@ export async function assignPublishedProgram({
     p_start_date: startDate,
   });
   if (error) throw rpcError(error, "Failed to assign program");
+  if (
+    data?.ok === false
+    && Array.isArray(data?.results)
+    && data.results.length > 0
+  ) {
+    return data;
+  }
+  if (data?.ok === false) {
+    throw rpcError(
+      { message: "Failed to assign program" },
+      "Failed to assign program",
+    );
+  }
   return data;
 }
 

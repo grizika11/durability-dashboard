@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
-import { listProgramBuilderDrafts, assignPublishedProgram } from "../calendar/programBuilderService";
+import { useEffect, useState } from "react";
+import { listProgramsForBuilder, assignPublishedProgram } from "../calendar/programBuilderService";
 import {
   clearSelection,
   groupAssignmentResults,
   previewSchedule,
-  publishedProgramsFromDrafts,
   selectAllAthletes,
   selectedAthleteIds,
   selectionCount,
@@ -17,12 +16,14 @@ import { assignCopy, athleteDisplayName } from "./assignLabels";
 //
 // The view layer renders what this returns and calls the actions — it holds no
 // assignment logic of its own.
-export function useProgramAssign({ organization, athletes }) {
+export function useProgramAssign({ organization, athletes, initialProgramId }) {
   const organizationId = organization?.id;
 
   // Session truth
-  const [drafts, setDrafts] = useState([]);
-  const [programId, setProgramId] = useState("");
+  const [programs, setPrograms] = useState([]);
+  const [programId, setProgramId] = useState(
+    initialProgramId != null ? String(initialProgramId) : "",
+  );
   const [startDate, setStartDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [selection, setSelection] = useState(() => clearSelection());
   const [results, setResults] = useState(null);
@@ -32,11 +33,7 @@ export function useProgramAssign({ organization, athletes }) {
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  const publishedPrograms = useMemo(
-    () => publishedProgramsFromDrafts(drafts),
-    [drafts],
-  );
-  const selectedProgram = publishedPrograms.find(
+  const selectedProgram = programs.find(
     (p) => String(p.program_id) === String(programId),
   );
   const athleteList = athletes || [];
@@ -52,12 +49,18 @@ export function useProgramAssign({ organization, athletes }) {
       setLoading(true);
       setError(null);
       try {
-        const rows = await listProgramBuilderDrafts(organizationId);
+        const rows = await listProgramsForBuilder(organizationId);
         if (!cancelled) {
-          setDrafts(rows);
-          const published = publishedProgramsFromDrafts(rows);
-          if (published.length && !programId) {
-            setProgramId(String(published[0].program_id));
+          setPrograms(rows);
+          const preset =
+            initialProgramId != null
+              ? rows.find((p) => String(p.program_id) === String(initialProgramId))
+              : null;
+          if (preset) {
+            setProgramId(String(preset.program_id));
+          } else if (rows.length) {
+            const current = rows.find((p) => String(p.program_id) === String(programId));
+            if (!current) setProgramId(String(rows[0].program_id));
           }
         }
       } catch (e) {
@@ -70,7 +73,8 @@ export function useProgramAssign({ organization, athletes }) {
     return () => {
       cancelled = true;
     };
-    // programId intentionally omitted — only seed default once on load
+    // programId / initialProgramId: seed default once on load; remount when
+    // the dashboard passes a new preset via key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [organizationId]);
 
@@ -104,6 +108,9 @@ export function useProgramAssign({ organization, athletes }) {
         startDate,
       });
       setResults(outcome);
+      if (outcome?.ok === false) {
+        setError(new Error("Some athletes could not be assigned"));
+      }
     } catch (e) {
       setError(e);
     } finally {
@@ -115,7 +122,7 @@ export function useProgramAssign({ organization, athletes }) {
     loading,
     confirming,
     error,
-    publishedPrograms,
+    programs,
     programId,
     setProgramId,
     selectedProgram,

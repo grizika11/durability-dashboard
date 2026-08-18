@@ -28,8 +28,8 @@ export function assignmentStatusDescription(status) {
 
 export const assignCopy = {
   title: "Assign Program",
-  subtitle: "Publish from Workout Builder first, then assign one program to many athletes.",
-  pickProgram: "Published program",
+  subtitle: "Assign any program with workouts to many athletes.",
+  pickProgram: "Program",
   pickDate: "Day 1 date",
   pickAthletes: "Athletes",
   selectAll: "Select all",
@@ -38,7 +38,7 @@ export const assignCopy = {
   previewTitle: "Schedule preview",
   confirm: "Assign program",
   confirming: "Assigning…",
-  emptyPrograms: "No published programs yet. Publish a draft from Workout Builder.",
+  emptyPrograms: "No programs yet — import one or build one in the Workout Builder.",
   emptyAthletes: "No athletes in this organization.",
   loadingAthletes: "Loading athletes…",
   confirmBulk: (n, name) =>

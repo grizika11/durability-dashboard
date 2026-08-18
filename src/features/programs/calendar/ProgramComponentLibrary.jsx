@@ -28,7 +28,21 @@ function previewLines(item, tab) {
   return names;
 }
 
-function LibraryCard({ item, tab, selected, onSelect, onDragStart }) {
+function InspectIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
+      <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    </svg>
+  );
+}
+
+function LibraryCard({ item, tab, selected, onSelect, onDragStart, onInspect }) {
   const meta = TABS.find((t) => t.id === tab);
   const names = previewLines(item, tab);
   const shown = names.slice(0, 2);
@@ -42,8 +56,10 @@ function LibraryCard({ item, tab, selected, onSelect, onDragStart }) {
   const dragged = useRef(false);
 
   return (
-    <button
-      type="button"
+    // div+role, not <button>: the inspect control nests a real button inside.
+    <div
+      role="button"
+      tabIndex={0}
       draggable
       onDragStart={(e) => {
         dragged.current = true;
@@ -60,6 +76,12 @@ function LibraryCard({ item, tab, selected, onSelect, onDragStart }) {
       onClick={() => {
         if (dragged.current) return;
         onSelect?.(item, tab);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect?.(item, tab);
+        }
       }}
       style={{
         display: "flex",
@@ -134,7 +156,38 @@ function LibraryCard({ item, tab, selected, onSelect, onDragStart }) {
           </span>
         )}
       </span>
-    </button>
+      {onInspect && (
+        <button
+          type="button"
+          title={`View ${tab === "workouts" ? "workout" : "block"} contents`}
+          aria-label={`View contents of ${title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspect(item, tab);
+          }}
+          style={{
+            border: "none",
+            background: "transparent",
+            color: C.muted,
+            cursor: "pointer",
+            fontFamily: "inherit",
+            padding: "2px 2px",
+            alignSelf: "flex-start",
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+          }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.color = C.ink;
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.color = C.muted;
+          }}
+        >
+          <InspectIcon />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -152,6 +205,7 @@ export default function ProgramComponentLibrary({
   selectedKey = null,
   onSelect,
   onDragStart,
+  onInspect,
   loading = false,
 }) {
   const items =
@@ -252,6 +306,7 @@ export default function ProgramComponentLibrary({
                 selected={selectedKey === key}
                 onSelect={onSelect}
                 onDragStart={onDragStart}
+                onInspect={tab === "exercises" ? null : onInspect}
               />
             );
           })}

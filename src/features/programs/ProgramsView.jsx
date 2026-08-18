@@ -1,55 +1,56 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { C, sc, sf } from "../../lib/theme";
-import { translateTrueCoachProgram } from "./import/translateTrueCoachProgram";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { C } from "../../lib/theme";
 import {
-  fetchImportedProgram,
-  importTrueCoachProgram,
-  listImportedPrograms,
-} from "./programService";
-import ProgramImportView from "./builder/ProgramImportView";
+  fieldInputStyle,
+  primaryButtonStyle,
+  secondaryButtonStyle,
+} from "./programStyles";
+import {
+  filterProgramsByName,
+  formatProgramMeta,
+  sourceChip,
+} from "./programListModel";
+import {
+  createDraftFromProgram,
+  listProgramsForBuilder,
+  userFacingRpcMessage,
+} from "./calendar/programBuilderService";
 
-const SELECTED_PROGRAM_KEY = "dash_imported_program_id";
-
-function readSavedProgramId() {
-  try {
-    const raw = sessionStorage.getItem(SELECTED_PROGRAM_KEY);
-    if (!raw) return null;
-    const id = Number(raw);
-    return Number.isFinite(id) ? id : null;
-  } catch {
-    return null;
-  }
-}
-
-function persistSelectedProgramId(programId) {
-  try {
-    if (programId == null) sessionStorage.removeItem(SELECTED_PROGRAM_KEY);
-    else sessionStorage.setItem(SELECTED_PROGRAM_KEY, String(programId));
-  } catch {
-    /* ignore quota / private mode */
-  }
+function SourceChip({ source }) {
+  const chip = sourceChip(source);
+  return (
+    <span
+      style={{
+        display: "inline-block",
+        fontSize: 10,
+        fontWeight: 700,
+        color: chip.color,
+        background: chip.background,
+        borderRadius: 4,
+        padding: "2px 6px",
+        whiteSpace: "nowrap",
+        lineHeight: 1.4,
+      }}
+    >
+      {chip.label}
+    </span>
+  );
 }
 
 /**
- * Database-backed Programs list + TrueCoach JSON import.
- * Props: { organization: { id, name } }
- *
- * Selected program_id (not the program object) is persisted in sessionStorage so
- * a browser refresh re-fetches the detail from Supabase.
+ * TrueCoach-style list of all org programs (imported, built, other).
+ * Clone opens Workout Builder; Assign jumps to the assign view.
  */
-export default function ProgramsView({ organization }) {
+export default function ProgramsView({ organization, onOpenInBuilder, onAssign }) {
   const organizationId = organization?.id;
-  const fileRef = useRef(null);
   const [programs, setPrograms] = useState([]);
+  const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
-  const [importing, setImporting] = useState(false);
   const [error, setError] = useState(null);
-  const [success, setSuccess] = useState(null);
-  const [selectedId, setSelectedId] = useState(readSavedProgramId);
-  const [selectedProgram, setSelectedProgram] = useState(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [cloneError, setCloneError] = useState(null);
+  const [cloningId, setCloningId] = useState(null);
 
-  const refreshList = useCallback(async () => {
+  const refresh = useCallback(async () => {
     if (!organizationId) {
       setPrograms([]);
       setLoading(false);
@@ -58,10 +59,10 @@ export default function ProgramsView({ organization }) {
     setLoading(true);
     setError(null);
     try {
-      const rows = await listImportedPrograms(organizationId);
+      const rows = await listProgramsForBuilder(organizationId);
       setPrograms(rows);
     } catch (e) {
-      setError(e.message || "Failed to load programs");
+      setError(e);
       setPrograms([]);
     } finally {
       setLoading(false);
@@ -69,203 +70,210 @@ export default function ProgramsView({ organization }) {
   }, [organizationId]);
 
   useEffect(() => {
-    refreshList();
-  }, [refreshList]);
+    refresh();
+  }, [refresh]);
 
-  const openProgram = useCallback(async (programId) => {
-    if (!organizationId || programId == null) return;
-    setSelectedId(programId);
-    persistSelectedProgramId(programId);
-    setDetailLoading(true);
-    setError(null);
+  const visible = useMemo(
+    () => filterProgramsByName(programs, query),
+    [programs, query],
+  );
+
+  async function handleOpenInBuilder(program) {
+    if (!organizationId || !program?.program_id || cloningId != null) return;
+    setCloningId(program.program_id);
+    setCloneError(null);
     try {
-      const detail = await fetchImportedProgram(organizationId, programId);
-      setSelectedProgram(detail);
-    } catch (e) {
-      setError(e.message || "Failed to open program");
-      setSelectedProgram(null);
-      persistSelectedProgramId(null);
-      setSelectedId(null);
-    } finally {
-      setDetailLoading(false);
-    }
-  }, [organizationId]);
-
-  // After refresh: restore detail from Supabase using the saved program_id only.
-  useEffect(() => {
-    if (!organizationId || selectedId == null) return;
-    if (selectedProgram?.program_id === selectedId) return;
-    openProgram(selectedId);
-  }, [organizationId, selectedId, selectedProgram?.program_id, openProgram]);
-
-  const clearSelection = () => {
-    setSelectedId(null);
-    setSelectedProgram(null);
-    persistSelectedProgramId(null);
-  };
-
-  const onPickFile = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || !organizationId) return;
-
-    setImporting(true);
-    setError(null);
-    setSuccess(null);
-    try {
-      const text = await file.text();
-      let source;
-      try {
-        source = JSON.parse(text);
-      } catch {
-        throw new Error("File is not valid JSON.");
+      const result = await createDraftFromProgram(organizationId, program.program_id);
+      if (!result?.draft_id) {
+        throw new Error("Clone did not return a draft");
       }
-
-      const canonical = translateTrueCoachProgram(source);
-      const errors = (canonical.issues || []).filter((i) => i.severity === "error");
-      if (errors.length) {
-        throw new Error(
-          `Import blocked: ${errors.length} parse error${errors.length === 1 ? "" : "s"} (e.g. ${errors[0].message}).`,
-        );
-      }
-
-      const result = await importTrueCoachProgram(canonical, organizationId);
-      const label = result.no_op
-        ? "Program already imported — opened existing copy."
-        : "Program imported successfully.";
-      setSuccess(label);
-      await refreshList();
-      await openProgram(result.program_id);
+      onOpenInBuilder?.(result.draft_id);
     } catch (e) {
-      setError(e.message || "Import failed");
+      setCloneError(userFacingRpcMessage(e));
     } finally {
-      setImporting(false);
+      setCloningId(null);
     }
-  };
-
-  if (selectedId != null) {
-    return (
-      <div>
-        <button
-          type="button"
-          onClick={clearSelection}
-          style={{
-            border: "none",
-            background: "transparent",
-            color: C.sub,
-            fontWeight: 700,
-            fontSize: 13,
-            cursor: "pointer",
-            padding: "0 0 14px",
-            fontFamily: "inherit",
-          }}
-        >
-          ← Back to Programs
-        </button>
-        {error && (
-          <div style={{ marginBottom: 12, padding: "10px 12px", borderRadius: 8, background: sf(20), color: sc(20), fontSize: 13, fontWeight: 600 }}>
-            {error}
-          </div>
-        )}
-        {detailLoading && <div style={{ color: C.muted, fontSize: 13 }}>Loading program…</div>}
-        {!detailLoading && <ProgramImportView program={selectedProgram} />}
-      </div>
-    );
   }
 
   return (
     <div style={{ maxWidth: 860 }}>
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, marginBottom: 18 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 16,
+          marginBottom: 16,
+          flexWrap: "wrap",
+        }}
+      >
         <div>
-          <h2 style={{ fontSize: 22, fontWeight: 800, color: C.ink, margin: 0 }}>Programs</h2>
-          <p style={{ margin: "4px 0 0", fontSize: 13, color: C.sub }}>
-            Import Tim&apos;s TrueCoach JSON and open the database-backed program.
-          </p>
+          <h2 style={{ fontSize: 22, fontWeight: 800, color: C.ink, margin: 0 }}>
+            Programs
+          </h2>
+          <div style={{ marginTop: 4, fontSize: 13, color: C.muted }}>
+            {visible.length} program{visible.length === 1 ? "" : "s"}
+          </div>
         </div>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search programs"
+          style={{ ...fieldInputStyle, width: 240 }}
+        />
+      </div>
+
+      {cloneError && (
+        <div style={{ fontSize: 12, color: "#b91c1c", marginBottom: 12 }}>
+          {cloneError}
+        </div>
+      )}
+
+      {loading && (
+        <div style={{ fontSize: 13, color: C.muted }}>Loading programs…</div>
+      )}
+
+      {!loading && error && (
         <div>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json,.json"
-            style={{ display: "none" }}
-            onChange={onPickFile}
-          />
-          <button
-            type="button"
-            disabled={!organizationId || importing}
-            onClick={() => fileRef.current?.click()}
-            style={{
-              background: C.lime,
-              color: C.ink,
-              border: "none",
-              borderRadius: 8,
-              padding: "10px 14px",
-              fontWeight: 800,
-              fontSize: 13,
-              cursor: importing ? "wait" : "pointer",
-              fontFamily: "inherit",
-              opacity: !organizationId || importing ? 0.6 : 1,
-            }}
-          >
-            {importing ? "Importing…" : "Import TrueCoach JSON"}
+          <div style={{ fontSize: 12, color: "#b91c1c", marginBottom: 10 }}>
+            {userFacingRpcMessage(error)}
+          </div>
+          <button type="button" onClick={refresh} style={secondaryButtonStyle}>
+            Retry
           </button>
         </div>
-      </div>
-
-      {success && (
-        <div style={{ marginBottom: 12, padding: "10px 12px", borderRadius: 8, background: sf(80), color: sc(80), fontSize: 13, fontWeight: 600 }}>
-          {success}
-        </div>
       )}
-      {error && (
-        <div style={{ marginBottom: 12, padding: "10px 12px", borderRadius: 8, background: sf(20), color: sc(20), fontSize: 13, fontWeight: 600 }}>
-          {error}
+
+      {!loading && !error && programs.length === 0 && (
+        <div style={{ fontSize: 13, color: C.muted }}>
+          No programs yet — import one or build one in the Workout Builder.
         </div>
       )}
 
-      <div style={{ background: C.surface, borderRadius: C.radius, border: `1px solid ${C.border}`, overflow: "hidden" }}>
-        {loading && (
-          <div style={{ padding: 24, color: C.muted, fontSize: 13 }}>Loading programs…</div>
-        )}
-        {!loading && programs.length === 0 && (
-          <div style={{ padding: 28, color: C.muted, fontSize: 13 }}>
-            No imported programs yet. Choose a sanitized TrueCoach JSON export to get started.
-          </div>
-        )}
-        {!loading && programs.length > 0 && (
-          <div>
-            {programs.map((row) => (
-              <button
-                key={row.program_id}
-                type="button"
-                onClick={() => openProgram(row.program_id)}
+      {!loading && !error && programs.length > 0 && visible.length === 0 && (
+        <div style={{ fontSize: 13, color: C.muted }}>
+          No programs match your search.
+        </div>
+      )}
+
+      {!loading && !error && visible.length > 0 && (
+        <div>
+          {visible.map((program) => {
+            const cloning = cloningId === program.program_id;
+            const description = (program.description || "").trim();
+            return (
+              <div
+                key={program.program_id}
                 style={{
-                  width: "100%",
-                  textAlign: "left",
-                  border: "none",
-                  borderBottom: `1px solid ${C.border}`,
                   background: C.surface,
-                  padding: "16px 20px",
-                  cursor: "pointer",
-                  fontFamily: "inherit",
+                  border: `1px solid ${C.border}`,
+                  borderRadius: C.radius,
+                  padding: 12,
+                  marginBottom: 8,
+                  display: "flex",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
                 }}
               >
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                  <div>
-                    <div style={{ fontSize: 15, fontWeight: 800, color: C.ink }}>{row.name}</div>
-                    <div style={{ fontSize: 12, color: C.muted, marginTop: 3 }}>
-                      {row.source_system} · {row.workout_count ?? 0} workouts · {row.exercise_count ?? 0} exercises
-                    </div>
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 36,
+                      height: 36,
+                      border: `1px solid ${C.border}`,
+                      borderRadius: 8,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      color: C.ink,
+                    }}
+                  >
+                    {Number(program.day_count) || 0}
                   </div>
-                  <div style={{ fontSize: 11, color: C.sub, fontWeight: 600, whiteSpace: "nowrap" }}>
-                    {row.created_at ? new Date(row.created_at).toLocaleString() : ""}
+                  <div style={{ fontSize: 9, color: C.muted, marginTop: 2 }}>days</div>
+                </div>
+
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span style={{ fontSize: 13, fontWeight: 700, color: C.ink }}>
+                      {program.name || `Program ${program.program_id}`}
+                    </span>
+                    <SourceChip source={program.source} />
+                  </div>
+                  {description ? (
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: C.sub,
+                        marginTop: 2,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {description}
+                    </div>
+                  ) : null}
+                  <div style={{ fontSize: 11, color: C.muted, marginTop: 3 }}>
+                    {formatProgramMeta(program)}
                   </div>
                 </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    gap: 8,
+                    flexShrink: 0,
+                    marginLeft: "auto",
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={cloningId != null}
+                    onClick={() => handleOpenInBuilder(program)}
+                    style={{
+                      ...primaryButtonStyle,
+                      opacity: cloningId != null ? 0.6 : 1,
+                      cursor: cloningId != null ? "wait" : "pointer",
+                    }}
+                  >
+                    {cloning ? "Cloning…" : "Open in builder"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cloningId != null}
+                    onClick={() => onAssign?.(program.program_id)}
+                    style={{
+                      ...secondaryButtonStyle,
+                      opacity: cloningId != null ? 0.6 : 1,
+                    }}
+                  >
+                    Assign
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

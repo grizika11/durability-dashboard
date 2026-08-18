@@ -24,7 +24,7 @@ function isTextEditingTarget(target) {
  * saved fingerprint, and undo/redo history. The view layer renders what this
  * returns and calls the actions — it holds no draft persistence logic of its own.
  */
-export function useCalendarDraft(organizationId) {
+export function useCalendarDraft(organizationId, initialDraftId) {
   const [draft, setDraftState] = useState(() => createBlankDraft("Untitled week"));
   const [draftId, setDraftId] = useState(null);
   const [version, setVersion] = useState(null);
@@ -175,7 +175,8 @@ export function useCalendarDraft(organizationId) {
     }
   }, [organizationId, draft, draftId, version, applyServerDraft]);
 
-  // Refresh persistence: restore the most recent editable draft on mount.
+  // Restore a specific draft when the dashboard asks for one; otherwise the
+  // most recent editable draft (existing refresh-persistence behavior).
   useEffect(() => {
     let cancelled = false;
     async function restoreLatest() {
@@ -183,6 +184,11 @@ export function useCalendarDraft(organizationId) {
       setLoading(true);
       setError(null);
       try {
+        if (initialDraftId) {
+          const row = await getProgramBuilderDraft(organizationId, initialDraftId);
+          if (!cancelled) applyServerDraft(row);
+          return;
+        }
         const drafts = await listProgramBuilderDrafts(organizationId);
         if (cancelled) return;
         const editable = (drafts || []).find((d) => d.status === "draft");
@@ -206,7 +212,7 @@ export function useCalendarDraft(organizationId) {
     return () => {
       cancelled = true;
     };
-  }, [organizationId, applyServerDraft, clearHistory]);
+  }, [organizationId, initialDraftId, applyServerDraft, clearHistory]);
 
   return {
     draft,

@@ -10,6 +10,7 @@ import { supabase } from "../../../../services/supabase";
 import {
   assignPublishedProgram,
   createProgramBuilderDraft,
+  createDraftFromProgram,
   extractErrorCode,
   getProgramBuilderComponents,
   getProgramBuilderDraft,
@@ -17,8 +18,10 @@ import {
   getProgramBuilderWorkouts,
   listProgramBuilderAssignments,
   listProgramBuilderDrafts,
+  listProgramsForBuilder,
   publishProgramDraft,
   saveProgramBuilderDraft,
+  userFacingRpcMessage,
 } from "../programBuilderService";
 
 describe("programBuilderService", () => {
@@ -150,6 +153,11 @@ describe("programBuilderService", () => {
     expect(extractErrorCode("PROGRAM_NOT_PUBLISHED: program is not published")).toBe(
       "PROGRAM_NOT_PUBLISHED",
     );
+    expect(extractErrorCode("PROGRAM_NOT_FOUND: program was not found")).toBe("PROGRAM_NOT_FOUND");
+    expect(extractErrorCode("PROGRAM_EMPTY: program has no workouts")).toBe("PROGRAM_EMPTY");
+    expect(extractErrorCode("PROGRAM_TOO_LONG: program exceeds the builder limit")).toBe(
+      "PROGRAM_TOO_LONG",
+    );
     expect(extractErrorCode("NO_ATHLETES_SELECTED: pick at least one athlete")).toBe(
       "NO_ATHLETES_SELECTED",
     );
@@ -157,5 +165,102 @@ describe("programBuilderService", () => {
       "ATHLETE_ALREADY_ASSIGNED",
     );
     expect(extractErrorCode("nope")).toBeNull();
+  });
+
+  it("unwraps list_programs_for_builder payload", async () => {
+    supabase.rpc.mockResolvedValue({
+      data: {
+        ok: true,
+        programs: [{ program_id: 9, name: "Strength", source: "import" }],
+      },
+      error: null,
+    });
+    await expect(listProgramsForBuilder("org-1")).resolves.toEqual([
+      { program_id: 9, name: "Strength", source: "import" },
+    ]);
+    expect(supabase.rpc).toHaveBeenCalledWith("list_programs_for_builder", {
+      p_organization_id: "org-1",
+    });
+
+    supabase.rpc.mockResolvedValue({ data: null, error: null });
+    await expect(listProgramsForBuilder("org-1")).resolves.toEqual([]);
+  });
+
+  it("clones a program into a builder draft without a custom name", async () => {
+    supabase.rpc.mockResolvedValue({
+      data: { ok: true, draft_id: "d1", source_program_id: 9 },
+      error: null,
+    });
+    await expect(createDraftFromProgram("org-1", 9)).resolves.toMatchObject({
+      draft_id: "d1",
+      source_program_id: 9,
+    });
+    expect(supabase.rpc).toHaveBeenCalledWith("create_draft_from_program", {
+      p_organization_id: "org-1",
+      p_program_id: 9,
+    });
+
+    await createDraftFromProgram("org-1", 9, "Custom Copy");
+    expect(supabase.rpc).toHaveBeenCalledWith("create_draft_from_program", {
+      p_organization_id: "org-1",
+      p_program_id: 9,
+      p_name: "Custom Copy",
+    });
+  });
+
+  it("surfaces PROGRAM_TOO_LONG from clone errors", async () => {
+    supabase.rpc.mockResolvedValue({
+      data: null,
+      error: { message: "PROGRAM_TOO_LONG: This program is too long to open in the builder." },
+    });
+    await expect(createDraftFromProgram("org-1", 9)).rejects.toMatchObject({
+      message: expect.stringContaining("PROGRAM_TOO_LONG"),
+      code: "PROGRAM_TOO_LONG",
+    });
+  });
+
+  it("returns partial assign payloads with ok false instead of throwing", async () => {
+    const payload = {
+      ok: false,
+      requested: 2,
+      assigned: 1,
+      skipped: 0,
+      failed: 1,
+      results: [
+        { athlete_id: "a1", status: "assigned" },
+        { athlete_id: "a2", status: "USER_WORKOUT_GENERATION_MISMATCH" },
+      ],
+    };
+    supabase.rpc.mockResolvedValue({ data: payload, error: null });
+    await expect(
+      assignPublishedProgram({
+        organizationId: "org-1",
+        programId: 9,
+        athleteIds: ["a1", "a2"],
+        startDate: "2026-08-10",
+      }),
+    ).resolves.toEqual(payload);
+  });
+
+  it("throws when ok false without per-athlete results", async () => {
+    supabase.rpc.mockResolvedValue({ data: { ok: false }, error: null });
+    await expect(
+      assignPublishedProgram({
+        organizationId: "org-1",
+        programId: 9,
+        athleteIds: ["a1"],
+        startDate: "2026-08-10",
+      }),
+    ).rejects.toThrow("Failed to assign program");
+  });
+
+  it("strips known RPC codes for user-facing clone messages", () => {
+    expect(
+      userFacingRpcMessage({
+        message: "PROGRAM_EMPTY: This program has no workouts to clone.",
+        code: "PROGRAM_EMPTY",
+      }),
+    ).toBe("This program has no workouts to clone.");
+    expect(userFacingRpcMessage({ message: "plain failure" })).toBe("plain failure");
   });
 });
