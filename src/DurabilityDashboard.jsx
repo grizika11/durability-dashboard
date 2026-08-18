@@ -3,6 +3,9 @@ import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, R
 import { supabase } from "./services/supabase";
 import { C, sc, sf } from "./lib/theme";
 import RosterUploadView from "./pages/RosterUploadView";
+import ProgramsView from "./features/programs/ProgramsView";
+import ProgramCalendarBuilder from "./features/programs/calendar/ProgramCalendarBuilder";
+import ProgramAssignView from "./features/programs/assign/ProgramAssignView";
 
 // ─── FALLBACK DATA (used when Supabase is unavailable) ───────────────────────
 const FALLBACK_DB = {
@@ -1189,11 +1192,13 @@ const MOVEMENT_LIBRARY = [
 ];
 
 // ─── PROGRAMS TAB ─────────────────────────────────────────────────────────────
-function ProgramsTab({savedWorkouts,setSavedWorkouts,athletes,teams,orgScoped}) {
-  const [subView, setSubView] = useState("teams");
+function ProgramsTab({savedWorkouts,setSavedWorkouts,athletes,teams,orgScoped,organization}) {
+  const [subView, setSubView] = useState("imported");
   const tabs = [
+    {id:"imported",label:"Imported Programs"},
     {id:"teams",label:"Teams & Roster"},
     {id:"builder",label:"Workout Builder"},
+    {id:"assign",label:"Assign Program"},
     {id:"library",label:"Movement Library"},
     {id:"workout-library",label:"Workout Library"},
     {id:"uploads",label:"Uploads"},
@@ -1211,8 +1216,10 @@ function ProgramsTab({savedWorkouts,setSavedWorkouts,athletes,teams,orgScoped}) 
           </button>
         ))}
       </div>
+      {subView==="imported" && <ProgramsView organization={organization}/>}
       {subView==="teams"   && <TeamsView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped={orgScoped}/>}
-      {subView==="builder" && <BuilderView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped={orgScoped}/>}
+      {subView==="builder" && <ProgramCalendarBuilder organization={organization}/>}
+      {subView==="assign" && <ProgramAssignView organization={organization} athletes={athletes}/>}
       {subView==="library" && <LibraryView/>}
       {subView==="workout-library" && <WorkoutLibraryView savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts}/>}
       {subView==="uploads" && <UploadsView/>}
@@ -1390,221 +1397,6 @@ function TeamsView({savedWorkouts,setSavedWorkouts,athletes,teams,orgScoped}) {
   );
 }
 
-// ─── BUILDER VIEW ─────────────────────────────────────────────────────────────
-function BuilderView({savedWorkouts=[],setSavedWorkouts,presetAthlete=null,athletes,teams,orgScoped}) {
-  const [workoutName, setWorkoutName] = useState("Untitled Workout");
-  const [targetType, setTargetType] = useState("individual"); // individual | team
-  const orgAthletes=(athletes||[]).map(mapAthleteToMember);
-  const orgTeams=orgScoped?buildTeamsFromOrg(teams,athletes):TEAMS_DATA;
-  const [targetId, setTargetId] = useState(orgScoped?(orgAthletes[0]?.id||""):"49ca8f8e-00dc-4582-a92e-58212121f777");
-  const [workoutBlocks, setWorkoutBlocks] = useState([]);
-  const [blockFilter, setBlockFilter] = useState("All");
-  const [blockSearch, setBlockSearch] = useState("");
-  const [dragOver, setDragOver] = useState(false);
-  const [expandedBlock, setExpandedBlock] = useState(null);
-  const [showSend, setShowSend] = useState(false);
-  const [sent, setSent] = useState(false);
-  const [notes, setNotes] = useState("");
-  const [saveMsg, setSaveMsg] = useState(null);
-  const [draggingId, setDraggingId] = useState(null);
-
-  const blockTypes = ["All","Warm-up","Strength","Conditioning","Cool-down","Durability"];
-  const filteredLib = BLOCK_LIBRARY.filter(b =>
-    (blockFilter==="All"||b.type===blockFilter) &&
-    b.name.toLowerCase().includes(blockSearch.toLowerCase())
-  );
-  const totalDuration = workoutBlocks.reduce((s,b)=>s+(b.duration||0),0);
-  const allAthletes = orgScoped ? orgAthletes : TEAMS_DATA.flatMap(t=>t.members);
-  const allTeams = orgScoped ? orgTeams : TEAMS_DATA;
-
-  const addBlock = (block) => {
-    if(!workoutBlocks.find(b=>b.id===block.id))
-      setWorkoutBlocks(p=>[...p,{...block,_uid:Date.now()}]);
-  };
-  const removeBlock = uid => setWorkoutBlocks(p=>p.filter(b=>b._uid!==uid));
-  const moveBlock = (uid,dir) => {
-    setWorkoutBlocks(p=>{
-      const i=p.findIndex(b=>b._uid===uid);
-      if(dir==="up"&&i===0) return p;
-      if(dir==="down"&&i===p.length-1) return p;
-      const n=[...p]; [n[i],n[dir==="up"?i-1:i+1]]=[n[dir==="up"?i-1:i+1],n[i]];
-      return n;
-    });
-  };
-
-  const handleDrop = (e) => {
-    e.preventDefault(); setDragOver(false);
-    const id=parseInt(e.dataTransfer.getData("blockId"));
-    const block=BLOCK_LIBRARY.find(b=>b.id===id);
-    if(block) addBlock(block);
-  };
-
-  const handleSend = () => {
-    setSent(true);
-    setTimeout(()=>{setSent(false);setShowSend(false);setWorkoutBlocks([]);setWorkoutName("Untitled Workout");},2200);
-  };
-
-  const target = targetType==="individual"
-    ? allAthletes.find(a=>a.id===targetId)
-    : allTeams.find(t=>t.id===targetId);
-
-  return (
-    <div style={{display:"grid",gridTemplateColumns:"280px 1fr",gap:16,height:"calc(100vh - 220px)",minHeight:500}}>
-      {/* Block Library Panel */}
-      <div style={{background:C.surface,borderRadius:C.radius,border:`1px solid ${C.border}`,display:"flex",flexDirection:"column",overflow:"hidden"}}>
-        <div style={{padding:"16px 16px 12px",borderBottom:`1px solid ${C.border}`}}>
-          <div style={{fontSize:12,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:".06em",marginBottom:10}}>Block Library</div>
-          <input value={blockSearch} onChange={e=>setBlockSearch(e.target.value)} placeholder="Search blocks…"
-            style={{width:"100%",padding:"8px 10px",border:`1px solid ${C.border}`,borderRadius:8,fontSize:12,fontFamily:"inherit",background:C.bg,outline:"none",color:C.ink,boxSizing:"border-box",marginBottom:8}}/>
-          <div style={{display:"flex",flexWrap:"wrap",gap:4}}>
-            {blockTypes.map(t=>(
-              <button key={t} onClick={()=>setBlockFilter(t)} style={{fontSize:10,padding:"3px 8px",borderRadius:5,border:`1px solid ${blockFilter===t?C.limeDim:C.border}`,background:blockFilter===t?C.limeXl:C.bg,color:blockFilter===t?C.ink:C.sub,cursor:"pointer",fontFamily:"inherit",fontWeight:600}}>
-                {t}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div style={{flex:1,overflow:"auto",padding:"8px"}}>
-          {filteredLib.map(block=>(
-            <div key={block.id}
-              draggable
-              onDragStart={e=>{e.dataTransfer.setData("blockId",block.id);setDraggingId(block.id);}}
-              onDragEnd={()=>setDraggingId(null)}
-              style={{padding:"10px 12px",borderRadius:9,border:`1px solid ${C.border}`,marginBottom:6,cursor:"grab",background:draggingId===block.id?"#f4f4f5":C.surface,transition:"background .1s",opacity:draggingId===block.id?.5:1}}
-              onMouseEnter={e=>e.currentTarget.style.background=C.bg}
-              onMouseLeave={e=>e.currentTarget.style.background=draggingId===block.id?"#f4f4f5":C.surface}
-            >
-              <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:4}}>
-                <div style={{width:6,height:6,borderRadius:"50%",background:block.typeColor,flexShrink:0}}/>
-                <span style={{fontSize:12,fontWeight:700,color:C.ink,flex:1}}>{block.name}</span>
-                <button onClick={()=>addBlock(block)} style={{fontSize:11,background:C.lime,color:C.ink,border:"none",borderRadius:5,padding:"2px 7px",cursor:"pointer",fontFamily:"inherit",fontWeight:700}}>+</button>
-              </div>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <span style={{fontSize:10,background:block.color,color:block.typeColor,borderRadius:4,padding:"1px 6px",fontWeight:600}}>{block.type}</span>
-                <span style={{fontSize:10,color:C.muted}}>{block.duration} min · {block.movements.length} movements</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Workout Canvas */}
-      <div style={{display:"flex",flexDirection:"column",gap:12}}>
-        {/* Header */}
-        <div style={{background:C.surface,borderRadius:C.radius,border:`1px solid ${C.border}`,padding:"16px 20px",display:"flex",gap:16,alignItems:"center",flexWrap:"wrap"}}>
-          <input value={workoutName} onChange={e=>setWorkoutName(e.target.value)}
-            style={{fontSize:18,fontWeight:800,color:C.ink,border:"none",background:"transparent",fontFamily:"inherit",outline:"none",flex:1,minWidth:200}}/>
-          <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
-            <div style={{display:"flex",gap:2,background:C.bg,borderRadius:8,padding:3,border:`1px solid ${C.border}`}}>
-              {["individual","team"].map(t=>(
-                <button key={t} onClick={()=>setTargetType(t)} style={{fontSize:12,padding:"5px 12px",borderRadius:6,border:"none",cursor:"pointer",fontFamily:"inherit",fontWeight:600,background:targetType===t?C.surface:C.bg,color:targetType===t?C.ink:C.sub,boxShadow:targetType===t?"0 1px 4px rgba(0,0,0,.08)":"none"}}>
-                  {t==="individual"?"Athlete":"Team"}
-                </button>
-              ))}
-            </div>
-            <select value={targetId} onChange={e=>setTargetId(e.target.value)}
-              style={{fontSize:12,padding:"6px 10px",border:`1px solid ${C.border}`,borderRadius:8,fontFamily:"inherit",background:C.surface,color:C.ink,outline:"none",cursor:"pointer"}}>
-              {targetType==="individual"
-                ? allAthletes.map(a=><option key={a.id} value={a.id}>{a.name}</option>)
-                : allTeams.map(t=><option key={t.id} value={t.id}>{t.name}</option>)
-              }
-            </select>
-            {totalDuration>0&&<span style={{fontSize:12,color:C.muted,fontWeight:600}}>{totalDuration} min total</span>}
-            <button onClick={()=>workoutBlocks.length>0&&setShowSend(true)} style={{fontSize:13,background:workoutBlocks.length>0?C.lime:C.bg,color:workoutBlocks.length>0?C.ink:C.muted,border:`1px solid ${workoutBlocks.length>0?C.limeDim:C.border}`,borderRadius:9,padding:"8px 18px",cursor:workoutBlocks.length>0?"pointer":"default",fontFamily:"inherit",fontWeight:700,transition:"all .15s"}}>
-              Send →
-            </button>
-          </div>
-        </div>
-
-        {/* Drop zone */}
-        <div
-          onDragOver={e=>{e.preventDefault();setDragOver(true);}}
-          onDragLeave={()=>setDragOver(false)}
-          onDrop={handleDrop}
-          style={{flex:1,background:dragOver?C.limeXl:C.surface,borderRadius:C.radius,border:`2px dashed ${dragOver?C.limeDim:C.border}`,padding:16,transition:"all .15s",overflow:"auto"}}
-        >
-          {workoutBlocks.length===0&&(
-            <div style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",height:"100%",minHeight:200,color:C.muted,gap:8}}>
-              <svg width={36} height={36} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}><path d="M12 5v14M5 12h14"/></svg>
-              <span style={{fontSize:14,fontWeight:600}}>Drag blocks here or click + in the library</span>
-              <span style={{fontSize:12}}>Build your workout by adding blocks in order</span>
-            </div>
-          )}
-          <div style={{display:"flex",flexDirection:"column",gap:8}}>
-            {workoutBlocks.map((block,i)=>(
-              <div key={block._uid} style={{background:C.surface,borderRadius:C.radiusSm,border:`1px solid ${C.border}`,overflow:"hidden",boxShadow:"0 1px 4px rgba(0,0,0,.04)"}}>
-                <div style={{display:"flex",alignItems:"center",gap:12,padding:"12px 16px"}}>
-                  <div style={{display:"flex",flexDirection:"column",gap:2}}>
-                    <button onClick={()=>moveBlock(block._uid,"up")} disabled={i===0} style={{background:"none",border:"none",cursor:i===0?"default":"pointer",color:i===0?C.border:C.muted,fontSize:10,lineHeight:1,padding:0}}>▲</button>
-                    <button onClick={()=>moveBlock(block._uid,"down")} disabled={i===workoutBlocks.length-1} style={{background:"none",border:"none",cursor:i===workoutBlocks.length-1?"default":"pointer",color:i===workoutBlocks.length-1?C.border:C.muted,fontSize:10,lineHeight:1,padding:0}}>▼</button>
-                  </div>
-                  <div style={{width:28,height:28,borderRadius:7,background:block.color,display:"grid",placeItems:"center",flexShrink:0}}>
-                    <div style={{width:8,height:8,borderRadius:2,background:block.typeColor}}/>
-                  </div>
-                  <div style={{flex:1}}>
-                    <div style={{fontSize:14,fontWeight:700,color:C.ink}}>{block.name}</div>
-                    <div style={{fontSize:11,color:C.muted}}>{block.type} · {block.duration} min</div>
-                  </div>
-                  <button onClick={()=>setExpandedBlock(expandedBlock===block._uid?null:block._uid)} style={{fontSize:11,background:C.bg,color:C.sub,border:`1px solid ${C.border}`,borderRadius:6,padding:"4px 9px",cursor:"pointer",fontFamily:"inherit"}}>
-                    {expandedBlock===block._uid?"Collapse":"Movements"}
-                  </button>
-                  <button onClick={()=>removeBlock(block._uid)} style={{background:"none",border:"none",cursor:"pointer",color:C.muted,fontSize:16,lineHeight:1,padding:"0 2px"}}>×</button>
-                </div>
-                {expandedBlock===block._uid&&(
-                  <div style={{borderTop:`1px solid ${C.border}`,padding:"10px 16px",background:block.color+"30"}}>
-                    <div style={{fontSize:10,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:".06em",marginBottom:8}}>Movements in this block</div>
-                    <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
-                      {block.movements.map((m,j)=>(
-                        <span key={j} style={{fontSize:12,background:C.surface,border:`1px solid ${C.border}`,borderRadius:6,padding:"4px 10px",color:C.sub}}>{m}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Send Modal */}
-      {showSend&&(
-        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.4)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:999}} onClick={e=>{if(e.target===e.currentTarget)setShowSend(false)}}>
-          <div style={{background:C.surface,borderRadius:C.radius,padding:"28px 32px",width:440,boxShadow:"0 8px 48px rgba(0,0,0,.18)"}}>
-            {sent
-              ?<div style={{textAlign:"center",padding:"16px 0"}}>
-                <div style={{width:56,height:56,borderRadius:"50%",background:"#f0fdf4",border:"2px solid #16a34a",display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px"}}><svg width={26} height={26} viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth={2.5}><polyline points="20 6 9 17 4 12"/></svg></div>
-                <div style={{fontSize:20,fontWeight:800,color:C.ink,marginBottom:4}}>Program sent!</div>
-                <div style={{fontSize:13,color:C.sub}}>Push notification queued for {target?.name||target?.name}</div>
-              </div>
-              :<>
-                <div style={{fontSize:18,fontWeight:800,color:C.ink,marginBottom:4}}>Send Program</div>
-                <div style={{fontSize:13,color:C.sub,marginBottom:20}}>Confirm assignment and trigger push notification</div>
-                <div style={{background:C.bg,borderRadius:C.radiusSm,padding:"14px 16px",marginBottom:16}}>
-                  <div style={{fontSize:12,fontWeight:700,color:C.muted,marginBottom:8,textTransform:"uppercase",letterSpacing:".06em"}}>Summary</div>
-                  <div style={{display:"flex",flexDirection:"column",gap:6,fontSize:13}}>
-                    <div style={{display:"flex",justifyContent:"space-between"}}><span style={{color:C.sub}}>Workout</span><span style={{fontWeight:700,color:C.ink}}>{workoutName}</span></div>
-                    <div style={{display:"flex",justifyContent:"space-between"}}><span style={{color:C.sub}}>Recipient</span><span style={{fontWeight:700,color:C.ink}}>{target?.name||"—"}</span></div>
-                    <div style={{display:"flex",justifyContent:"space-between"}}><span style={{color:C.sub}}>Blocks</span><span style={{fontWeight:700,color:C.ink}}>{workoutBlocks.length} blocks · {totalDuration} min</span></div>
-                    <div style={{display:"flex",justifyContent:"space-between"}}><span style={{color:C.sub}}>Notification</span><span style={{fontWeight:700,color:"#16a34a"}}>push_notify: program_ready</span></div>
-                  </div>
-                </div>
-                <textarea value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Coach notes for the athlete (optional)…"
-                  style={{width:"100%",padding:"10px 12px",border:`1px solid ${C.border}`,borderRadius:C.radiusSm,fontSize:13,fontFamily:"inherit",resize:"none",height:72,outline:"none",boxSizing:"border-box",marginBottom:16,color:C.ink}}/>
-                <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
-                  <button onClick={()=>setShowSend(false)} style={{fontSize:13,background:C.bg,color:C.sub,border:`1px solid ${C.border}`,borderRadius:9,padding:"10px 18px",cursor:"pointer",fontFamily:"inherit",fontWeight:600}}>Cancel</button>
-                  <button onClick={handleSend} style={{fontSize:13,background:C.lime,color:C.ink,border:"none",borderRadius:9,padding:"10px 22px",cursor:"pointer",fontFamily:"inherit",fontWeight:800}}>Confirm & Send →</button>
-                </div>
-              </>
-            }
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─── VIDEO CARD ───────────────────────────────────────────────────────────────
-// Autoplay muted loop on mount (Instagram-style). Falls back to gradient placeholder.
 function VideoCard({ movement, compact = false }) {
   const videoRef = useRef(null);
   const [errored, setErrored] = useState(false);
@@ -3304,15 +3096,32 @@ function LoginScreen({ onSignIn, onSendOtp, onVerifyOtp, portalError, onClearPor
   );
 }
 
+const DASH_NAV_KEY = "dash_nav";
+const DASH_NAV_IDS = new Set(["athletes","roster","teams","programs","analytics","sessions"]);
+function readSavedNav() {
+  try {
+    const saved = sessionStorage.getItem(DASH_NAV_KEY);
+    return DASH_NAV_IDS.has(saved) ? saved : "athletes";
+  } catch {
+    return "athletes";
+  }
+}
+
 export default function App() {
   const {session,profile,organization,loading:authLoading,portalError,clearPortalError,signIn,sendOtp,verifyOtp,signOut}=useAuth();
   const [view, setView] = useState("list");
   const [selected, setSelected] = useState(null);
-  const [nav, setNav] = useState("athletes");
+  const [nav, setNav] = useState(readSavedNav);
   const [savedWorkouts, setSavedWorkouts] = useState([]);
   const contentRef = useRef(null);
   const {athletes,loading:athletesLoading,reload:reloadAthletes}=useAthletes(organization?.id);
   const {teams,setTeams,reload:reloadTeams}=useTeams(organization?.id);
+
+  const goNav = (id) => {
+    setNav(id);
+    try { sessionStorage.setItem(DASH_NAV_KEY, id); } catch { /* ignore */ }
+    if (id === "athletes") { setView("list"); setSelected(null); }
+  };
 
   if (authLoading) {
     return (
@@ -3354,7 +3163,7 @@ export default function App() {
           {navItems.map(item => {
             const active = nav === item.id;
             return (
-              <button key={item.id} onClick={() => { setNav(item.id); if (item.id === "athletes") { setView("list"); setSelected(null); } }}
+              <button key={item.id} onClick={() => goNav(item.id)}
                 style={{ display: "flex", alignItems: "center", gap: 9, padding: "9px 12px", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 14, fontWeight: 500, textAlign: "left", background: active ? C.limeXl : "transparent", color: active ? C.ink : C.sub, transition: "all .1s" }}>
                 {item.icon}{item.label}
               </button>
@@ -3378,7 +3187,7 @@ export default function App() {
           <RosterUploadView organization={organization} teams={teams} onImported={()=>Promise.all([reloadAthletes(),reloadTeams()])} />
         </div>
         {nav === "teams"     && <TeamsPage teams={teams} setTeams={setTeams} athletes={athletes} reload={reloadAthletes} organization={organization} />}
-        {nav === "programs"  && <ProgramsTab savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped />}
+        {nav === "programs"  && <ProgramsTab savedWorkouts={savedWorkouts} setSavedWorkouts={setSavedWorkouts} athletes={athletes} teams={teams} orgScoped organization={organization} />}
         {nav === "analytics" && <AnalyticsTab athletes={athletes} orgScoped />}
         {nav === "sessions"  && <SessionsTab athletes={athletes} teams={teams} orgScoped />}
         {nav === "athletes"  && (

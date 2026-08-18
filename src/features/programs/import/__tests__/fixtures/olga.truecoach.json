@@ -1,0 +1,73 @@
+{
+  "program": {
+    "id": "program-1",
+    "name": "Example Rich Program",
+    "description": null,
+    "highest_position": 2,
+    "workout_ids": ["workout-1", "workout-2"]
+  },
+  "workouts": [
+    {
+      "id": "workout-1",
+      "program_id": "program-1",
+      "title": "Day 1 - Week 1 (Phase 1)",
+      "rest_day": false,
+      "rest_day_instructions": "",
+      "warmup": "1. Mini-Band Clamshell x 10 | Yellow or green mini-band (above knees)\n2. Mini-Band Floor Long Sprinter x 8 | Yellow or green mini-band (around laces)\n3. Bridge w/ Squeeze x 10 | Yoga block\n4. Band Press Iso Dead Bug x 8 | Red or blue band \n5. Hand Supported Half Kneel Windmill x 8 | 12\" Box\n6. TRX Lateral Squat x 8 | Reps/side\n7. Wall Hands Supported Standing Hip Hinge x 10\n8. Tempo Wall Heel Raise x 10 | Tempo: 3s hold at top/3s down",
+      "warmup_selected_exercises": [
+        {"id": "warmup-exercise-1", "name": "Mini-Band Clamshell "},
+        {"id": "warmup-exercise-2", "name": "Mini-Band Floor Long Sprinter"},
+        {"id": "warmup-exercise-3", "name": "Bridge w/ Squeeze"},
+        {"id": "warmup-exercise-4", "name": "Band Press Iso Dead Bug"},
+        {"id": "warmup-exercise-5", "name": "Hand Supported Half Kneel Windmill"},
+        {"id": "warmup-exercise-6", "name": "TRX Lateral Squat"},
+        {"id": "warmup-exercise-7", "name": "Wall Hands Supported Standing Hip Hinge"},
+        {"id": "warmup-exercise-8", "name": "Tempo Wall Heel Raise"}
+      ],
+      "cooldown": "1. Cat-Cow x 10\n2. Book Opener x 8 | Yoga Block\n3. Hamstring Floss x 10 ",
+      "cooldown_selected_exercises": [
+        {"id": "cooldown-exercise-1", "name": "Cat-Cow"},
+        {"id": "cooldown-exercise-2", "name": "Book Opener"},
+        {"id": "cooldown-exercise-3", "name": "Hamstring Floss"}
+      ],
+      "position": 1,
+      "order": 1,
+      "hidden": false,
+      "workout_item_ids": ["item-1", "item-2", "item-3", "item-4", "item-5", "item-6", "item-7", "item-8"]
+    },
+    {
+      "id": "workout-2",
+      "program_id": "program-1",
+      "title": "Day 2 - Week 1 (Phase 1)",
+      "rest_day": false,
+      "rest_day_instructions": "",
+      "warmup": "1. Mini-Band Clamshell x 10 | Yellow or green mini-band (above knees)\n2. Mini-Band Floor Long Sprinter x 8 | Yellow or green mini-band (around laces)\n3. Bridge w/ Squeeze x 10 | Yoga block\n4. Band Press Iso Dead Bug x 8 | Red or blue band \n5. Hand Supported Half Kneel Windmill x 8 | 12\" Box\n6. TRX Lateral Squat x 8 | Reps/side\n7. Wall Hands Supported Standing Hip Hinge x 10\n8. Tempo Wall Heel Raise x 10 | Tempo: 3s hold at top/3s down",
+      "warmup_selected_exercises": [],
+      "cooldown": "1. Cat-Cow x 10\n2. Book Opener x 8 | Yoga Block\n3. Hamstring Floss x 10 ",
+      "cooldown_selected_exercises": [],
+      "position": 2,
+      "order": 1,
+      "hidden": false,
+      "workout_item_ids": ["item-9", "item-10", "item-11", "item-12", "item-13", "item-14", "item-15", "item-16"]
+    }
+  ],
+  "workout_items": [
+    {"id": "item-1", "workout_id": "workout-1", "name": "Cable Pull Through", "info": "3x10 | Rope (Short) | Start at 25-35 lb | Feel this in glutes & hamstrings", "is_circuit": false, "linked": true, "position": 1, "exercise_id": "exercise-1", "attachments": []},
+    {"id": "item-2", "workout_id": "workout-1", "name": "Band Tall Kneel Pallof Press Iso (full)", "info": "3x (2x15s) | Red or blue band | Pad | Rest 5s between reps | Reps/side | Feel this in core & shoulders", "is_circuit": false, "linked": false, "position": 2, "exercise_id": "exercise-2", "attachments": []},
+    {"id": "item-3", "workout_id": "workout-1", "name": "DB Goblet Split Squat Iso", "info": "3x (2x15s) | Alternate sides | Feel this in quads ", "is_circuit": false, "linked": true, "position": 3, "exercise_id": "exercise-3", "attachments": []},
+    {"id": "item-4", "workout_id": "workout-1", "name": "DB Floor Press (full)", "info": "3x12 | 2 DB (15-25 lb to start) | Feel this in chest & shoulders ", "is_circuit": false, "linked": false, "position": 4, "exercise_id": "exercise-4", "attachments": []},
+    {"id": "item-5", "workout_id": "workout-1", "name": "Slider Hamstring Extension w/ 3s Ecc", "info": "3x8 | 2 Sliders | *NOTE: Lower for 3s | Feel this in hamstrings & glutes", "is_circuit": false, "linked": true, "position": 5, "exercise_id": "exercise-5", "attachments": []},
+    {"id": "item-6", "workout_id": "workout-1", "name": "TRX Row", "info": "3x12 | Feel this in upper back & shoulders ", "is_circuit": false, "linked": false, "position": 6, "exercise_id": "exercise-6", "attachments": []},
+    {"id": "item-7", "workout_id": "workout-1", "name": "TRX 1-Leg RDL (full)", "info": "3x8 | Feel this in hamstrings & balance", "is_circuit": false, "linked": true, "position": 7, "exercise_id": "exercise-7", "attachments": []},
+    {"id": "item-8", "workout_id": "workout-1", "name": "Incline Tall Plank w/ Alt. Shoulder Tap", "info": "3x8 | Start at 18\" Box | Reps/side | Feel this in core & shoulders", "is_circuit": false, "linked": false, "position": 8, "exercise_id": "exercise-8", "attachments": []},
+    {"id": "item-9", "workout_id": "workout-2", "name": "Wall Sit (full)", "info": "3x45s | Feel this in quads ", "is_circuit": false, "linked": true, "position": 1, "exercise_id": "exercise-9", "attachments": []},
+    {"id": "item-10", "workout_id": "workout-2", "name": "Mini-Band Knees Bent Star Plank (full)", "info": "3x15s | Yellow or green mini-band (above knees) | Blue clock | Feel this in core & lateral hips", "is_circuit": false, "linked": false, "position": 2, "exercise_id": "exercise-10", "attachments": []},
+    {"id": "item-11", "workout_id": "workout-2", "name": "Mini-Band Mid Lateral Walk (above knees)", "info": "3x10y | Green or blue mini-band (above knees) | Feel this in lateral glutes ", "is_circuit": false, "linked": true, "position": 3, "exercise_id": "exercise-11", "attachments": []},
+    {"id": "item-12", "workout_id": "workout-2", "name": "Band Standing Skier Pull-Down w/ 3s Ecc (full) ", "info": "3x12 | Red or blue band | *NOTE: Return for 3s | Feel this in upper back & shoulders", "is_circuit": false, "linked": false, "position": 4, "exercise_id": "exercise-12", "attachments": []},
+    {"id": "item-13", "workout_id": "workout-2", "name": "Wall Stork Iso", "info": "3x15s | Blue clock | Feel this in lateral hips", "is_circuit": false, "linked": true, "position": 5, "exercise_id": "exercise-13", "attachments": []},
+    {"id": "item-14", "workout_id": "workout-2", "name": "Landmine Tall Kneel Press (full) ", "info": "3x12 | Start @ 5-15 lb | Pad | Feel this in shoulders & core", "is_circuit": false, "linked": false, "position": 6, "exercise_id": "exercise-14", "attachments": []},
+    {"id": "item-15", "workout_id": "workout-2", "name": "Tall Plank to All Fours Rockback", "info": "3x10 | Feel this in shoulders & quads ", "is_circuit": false, "linked": true, "position": 7, "exercise_id": "exercise-15", "attachments": []},
+    {"id": "item-16", "workout_id": "workout-2", "name": "DB Farmer Carry (full)", "info": "3x40y | 2 DB (20-30 lb) | Feel this in core, shoulders, & grip", "is_circuit": false, "linked": false, "position": 8, "exercise_id": "exercise-16", "attachments": []}
+  ],
+  "exercises": []
+}

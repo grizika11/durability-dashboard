@@ -1,0 +1,460 @@
+{
+  "format_version": 1,
+  "source": {
+    "system": "truecoach",
+    "program_id": "program-1",
+    "program_name": "Example Rich Program"
+  },
+  "program": {
+    "source_id": "program-1",
+    "name": "Example Rich Program",
+    "description": null,
+    "duration_days": 2,
+    "days": [
+      {
+        "day_number": 1,
+        "day_type": "training",
+        "workouts": [
+          {
+            "source_id": "workout-1",
+            "title": "Day 1 - Week 1 (Phase 1)",
+            "order_within_day": 1,
+            "rest_day": false,
+            "rest_day_instructions": "",
+            "warmup": "1. Mini-Band Clamshell x 10 | Yellow or green mini-band (above knees)\n2. Mini-Band Floor Long Sprinter x 8 | Yellow or green mini-band (around laces)\n3. Bridge w/ Squeeze x 10 | Yoga block\n4. Band Press Iso Dead Bug x 8 | Red or blue band \n5. Hand Supported Half Kneel Windmill x 8 | 12\" Box\n6. TRX Lateral Squat x 8 | Reps/side\n7. Wall Hands Supported Standing Hip Hinge x 10\n8. Tempo Wall Heel Raise x 10 | Tempo: 3s hold at top/3s down",
+            "warmup_selected_exercises": [
+              {"source_id": "warmup-exercise-1", "name": "Mini-Band Clamshell "},
+              {"source_id": "warmup-exercise-2", "name": "Mini-Band Floor Long Sprinter"},
+              {"source_id": "warmup-exercise-3", "name": "Bridge w/ Squeeze"},
+              {"source_id": "warmup-exercise-4", "name": "Band Press Iso Dead Bug"},
+              {"source_id": "warmup-exercise-5", "name": "Hand Supported Half Kneel Windmill"},
+              {"source_id": "warmup-exercise-6", "name": "TRX Lateral Squat"},
+              {"source_id": "warmup-exercise-7", "name": "Wall Hands Supported Standing Hip Hinge"},
+              {"source_id": "warmup-exercise-8", "name": "Tempo Wall Heel Raise"}
+            ],
+            "cooldown": "1. Cat-Cow x 10\n2. Book Opener x 8 | Yoga Block\n3. Hamstring Floss x 10 ",
+            "cooldown_selected_exercises": [
+              {"source_id": "cooldown-exercise-1", "name": "Cat-Cow"},
+              {"source_id": "cooldown-exercise-2", "name": "Book Opener"},
+              {"source_id": "cooldown-exercise-3", "name": "Hamstring Floss"}
+            ],
+            "hidden": false,
+            "components": [
+              {
+                "type": "linked_set",
+                "position": 1,
+                "source_item_ids": ["item-1", "item-2"],
+                "raw_instructions": null,
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-1",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-1",
+                    "source_name": "Cable Pull Through",
+                    "position": 1,
+                    "prescription": {
+                      "raw": "3x10 | Rope (Short) | Start at 25-35 lb | Feel this in glutes & hamstrings",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 10, "nested": null, "unit": null},
+                      "side": null,
+                      "load": {"kind": "weight", "value": null, "min": 25, "max": 35, "unit": "lb", "qualifier": "start at", "text": null},
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in glutes & hamstrings",
+                      "equipment_setup": "Rope (Short)",
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-2",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-2",
+                    "source_name": "Band Tall Kneel Pallof Press Iso (full)",
+                    "position": 2,
+                    "prescription": {
+                      "raw": "3x (2x15s) | Red or blue band | Pad | Rest 5s between reps | Reps/side | Feel this in core & shoulders",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "duration", "value": null, "nested": {"count": 2, "kind": "duration", "value": 15, "unit": "s"}, "unit": null},
+                      "side": {"scope": "per_side"},
+                      "load": null,
+                      "tempo": null,
+                      "rest": {"scope": "between_reps", "seconds": 5},
+                      "cues": "Feel this in core & shoulders",
+                      "equipment_setup": "Red or blue band | Pad",
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "linked_set",
+                "position": 3,
+                "source_item_ids": ["item-3", "item-4"],
+                "raw_instructions": null,
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-3",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-3",
+                    "source_name": "DB Goblet Split Squat Iso",
+                    "position": 3,
+                    "prescription": {
+                      "raw": "3x (2x15s) | Alternate sides | Feel this in quads ",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "duration", "value": null, "nested": {"count": 2, "kind": "duration", "value": 15, "unit": "s"}, "unit": null},
+                      "side": {"scope": "alternating"},
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in quads",
+                      "equipment_setup": null,
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-4",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-4",
+                    "source_name": "DB Floor Press (full)",
+                    "position": 4,
+                    "prescription": {
+                      "raw": "3x12 | 2 DB (15-25 lb to start) | Feel this in chest & shoulders ",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 12, "nested": null, "unit": null},
+                      "side": null,
+                      "load": {"kind": "weight", "value": null, "min": 15, "max": 25, "unit": "lb", "qualifier": "to start", "text": null},
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in chest & shoulders",
+                      "equipment_setup": "2 DB",
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "linked_set",
+                "position": 5,
+                "source_item_ids": ["item-5", "item-6"],
+                "raw_instructions": null,
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-5",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-5",
+                    "source_name": "Slider Hamstring Extension w/ 3s Ecc",
+                    "position": 5,
+                    "prescription": {
+                      "raw": "3x8 | 2 Sliders | *NOTE: Lower for 3s | Feel this in hamstrings & glutes",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 8, "nested": null, "unit": null},
+                      "side": null,
+                      "load": null,
+                      "tempo": {"eccentric_s": 3, "pause_bottom_s": null, "concentric_s": null, "pause_top_s": null, "raw": "*NOTE: Lower for 3s"},
+                      "rest": null,
+                      "cues": "Feel this in hamstrings & glutes",
+                      "equipment_setup": "2 Sliders",
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-6",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-6",
+                    "source_name": "TRX Row",
+                    "position": 6,
+                    "prescription": {
+                      "raw": "3x12 | Feel this in upper back & shoulders ",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 12, "nested": null, "unit": null},
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in upper back & shoulders",
+                      "equipment_setup": null,
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "linked_set",
+                "position": 7,
+                "source_item_ids": ["item-7", "item-8"],
+                "raw_instructions": null,
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-7",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-7",
+                    "source_name": "TRX 1-Leg RDL (full)",
+                    "position": 7,
+                    "prescription": {
+                      "raw": "3x8 | Feel this in hamstrings & balance",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 8, "nested": null, "unit": null},
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in hamstrings & balance",
+                      "equipment_setup": null,
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-8",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-8",
+                    "source_name": "Incline Tall Plank w/ Alt. Shoulder Tap",
+                    "position": 8,
+                    "prescription": {
+                      "raw": "3x8 | Start at 18\" Box | Reps/side | Feel this in core & shoulders",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 8, "nested": null, "unit": null},
+                      "side": {"scope": "per_side"},
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in core & shoulders",
+                      "equipment_setup": "Start at 18\" Box",
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "day_number": 2,
+        "day_type": "training",
+        "workouts": [
+          {
+            "source_id": "workout-2",
+            "title": "Day 2 - Week 1 (Phase 1)",
+            "order_within_day": 1,
+            "rest_day": false,
+            "rest_day_instructions": "",
+            "warmup": "1. Mini-Band Clamshell x 10 | Yellow or green mini-band (above knees)\n2. Mini-Band Floor Long Sprinter x 8 | Yellow or green mini-band (around laces)\n3. Bridge w/ Squeeze x 10 | Yoga block\n4. Band Press Iso Dead Bug x 8 | Red or blue band \n5. Hand Supported Half Kneel Windmill x 8 | 12\" Box\n6. TRX Lateral Squat x 8 | Reps/side\n7. Wall Hands Supported Standing Hip Hinge x 10\n8. Tempo Wall Heel Raise x 10 | Tempo: 3s hold at top/3s down",
+            "warmup_selected_exercises": [],
+            "cooldown": "1. Cat-Cow x 10\n2. Book Opener x 8 | Yoga Block\n3. Hamstring Floss x 10 ",
+            "cooldown_selected_exercises": [],
+            "hidden": false,
+            "components": [
+              {
+                "type": "linked_set",
+                "position": 1,
+                "source_item_ids": ["item-9", "item-10"],
+                "raw_instructions": null,
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-9",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-9",
+                    "source_name": "Wall Sit (full)",
+                    "position": 1,
+                    "prescription": {
+                      "raw": "3x45s | Feel this in quads ",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "duration", "value": 45, "nested": null, "unit": "s"},
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in quads",
+                      "equipment_setup": null,
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-10",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-10",
+                    "source_name": "Mini-Band Knees Bent Star Plank (full)",
+                    "position": 2,
+                    "prescription": {
+                      "raw": "3x15s | Yellow or green mini-band (above knees) | Blue clock | Feel this in core & lateral hips",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "duration", "value": 15, "nested": null, "unit": "s"},
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in core & lateral hips",
+                      "equipment_setup": "Yellow or green mini-band (above knees) | Blue clock",
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "linked_set",
+                "position": 3,
+                "source_item_ids": ["item-11", "item-12"],
+                "raw_instructions": null,
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-11",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-11",
+                    "source_name": "Mini-Band Mid Lateral Walk (above knees)",
+                    "position": 3,
+                    "prescription": {
+                      "raw": "3x10y | Green or blue mini-band (above knees) | Feel this in lateral glutes ",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "distance", "value": 10, "nested": null, "unit": "y"},
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in lateral glutes",
+                      "equipment_setup": "Green or blue mini-band (above knees)",
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-12",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-12",
+                    "source_name": "Band Standing Skier Pull-Down w/ 3s Ecc (full) ",
+                    "position": 4,
+                    "prescription": {
+                      "raw": "3x12 | Red or blue band | *NOTE: Return for 3s | Feel this in upper back & shoulders",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 12, "nested": null, "unit": null},
+                      "side": null,
+                      "load": null,
+                      "tempo": {"eccentric_s": null, "pause_bottom_s": null, "concentric_s": 3, "pause_top_s": null, "raw": "*NOTE: Return for 3s"},
+                      "rest": null,
+                      "cues": "Feel this in upper back & shoulders",
+                      "equipment_setup": "Red or blue band",
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "linked_set",
+                "position": 5,
+                "source_item_ids": ["item-13", "item-14"],
+                "raw_instructions": null,
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-13",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-13",
+                    "source_name": "Wall Stork Iso",
+                    "position": 5,
+                    "prescription": {
+                      "raw": "3x15s | Blue clock | Feel this in lateral hips",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "duration", "value": 15, "nested": null, "unit": "s"},
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in lateral hips",
+                      "equipment_setup": "Blue clock",
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-14",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-14",
+                    "source_name": "Landmine Tall Kneel Press (full) ",
+                    "position": 6,
+                    "prescription": {
+                      "raw": "3x12 | Start @ 5-15 lb | Pad | Feel this in shoulders & core",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 12, "nested": null, "unit": null},
+                      "side": null,
+                      "load": {"kind": "weight", "value": null, "min": 5, "max": 15, "unit": "lb", "qualifier": "start at", "text": null},
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in shoulders & core",
+                      "equipment_setup": "Pad",
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "linked_set",
+                "position": 7,
+                "source_item_ids": ["item-15", "item-16"],
+                "raw_instructions": null,
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-15",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-15",
+                    "source_name": "Tall Plank to All Fours Rockback",
+                    "position": 7,
+                    "prescription": {
+                      "raw": "3x10 | Feel this in shoulders & quads ",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "reps", "value": 10, "nested": null, "unit": null},
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in shoulders & quads",
+                      "equipment_setup": null,
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-16",
+                    "source_line_number": null,
+                    "source_exercise_id": "exercise-16",
+                    "source_name": "DB Farmer Carry (full)",
+                    "position": 8,
+                    "prescription": {
+                      "raw": "3x40y | 2 DB (20-30 lb) | Feel this in core, shoulders, & grip",
+                      "parse_status": "parsed",
+                      "sets": 3,
+                      "target": {"kind": "distance", "value": 40, "nested": null, "unit": "y"},
+                      "side": null,
+                      "load": {"kind": "weight", "value": null, "min": 20, "max": 30, "unit": "lb", "qualifier": null, "text": null},
+                      "tempo": null,
+                      "rest": null,
+                      "cues": "Feel this in core, shoulders, & grip",
+                      "equipment_setup": "2 DB",
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "issues": [],
+  "manifest": {
+    "source_workout_count": 2,
+    "source_item_count": 16,
+    "canonical_workout_count": 2,
+    "canonical_prescription_count": 16
+  }
+}

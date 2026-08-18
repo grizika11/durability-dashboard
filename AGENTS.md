@@ -54,9 +54,26 @@ src/
 │   │   └── RosterTrashIcon.jsx
 │   └── __tests__/
 │       └── rosterSession.test.js   # Vitest reducer coverage
+├── features/programs/              # TrueCoach import → local DB round-trip
+│   ├── ProgramsView.jsx            # DB-backed list + JSON import action
+│   ├── programService.js           # persist/list/get imported program RPCs
+│   ├── import/                     # TrueCoach → canonical translator (CONTRACT.md)
+│   ├── builder/                    # Program detail renderer + model adapters
+│   └── __tests__/
+│       └── programService.test.js
 └── pages/                          # Layout skeletons only — no logic
     └── RosterUploadView.jsx        # Roster page: heading, datalist, step switch
 ```
+
+### Program import RPCs (local Supabase)
+
+Applied by `DurabilityPilot/supabase/local/program_import_roundtrip.sql` during local bootstrap:
+
+- `persist_program_import(p_organization_id, p_canonical)` — org-admin upload
+- `list_imported_programs(p_organization_id)` — org-admin list
+- `get_imported_program(p_organization_id, p_program_id)` — hierarchy read-back
+
+Dashboard calls these via authenticated session (never service-role in browser code).
 
 The live entry path is `main.jsx → App.jsx → DurabilityDashboard.jsx`. Dashboard navigation remains state-based; `BrowserRouter` is only a shell wrapper and there are no dashboard route definitions.
 
