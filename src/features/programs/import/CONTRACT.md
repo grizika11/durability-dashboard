@@ -166,7 +166,20 @@ The integration layer converts `source_items` into prescriptions:
 }
 ```
 
-For a raw circuit, `raw_instructions` contains the original multiline `info`. Parsed circuit lines become candidate ExercisePrescriptions with null Exercise references unless independently resolved.
+A circuit component additionally carries the original item title:
+
+```json
+{
+  "type": "circuit",
+  "position": 1,
+  "source_item_ids": ["item-1"],
+  "source_name": "Sit-Up + Double Under",
+  "raw_instructions": "50-40-30-20-10\nSit-Up\nDouble Under*\n\n*sub 1x tuck jumps or 2x  jumping jacks",
+  "exercise_prescriptions": []
+}
+```
+
+For a raw circuit, `raw_instructions` is byte-for-byte equal to the source `info`. Protocol, rest, station, scheme, and `*`-note lines stay in that text and are not emitted as ExercisePrescriptions. This includes corpus headers such as `21min AMRAP`, `5 RFT` / `8 RFT` / `10 RFT`, `1:00 at each station:`, and `Max Reps in 20min`. Leading and trailing distance, duration, and load suffixes (`400m Run`, `Run 400m`, `40s x Plank`, `10 Bench Press 135#`) are stripped from the movement name and stored on the prescription. `10RL` / `10LR` become `side: { scope: "per_side" }`; individual `15R` / `15L` lines keep a clean name and leave the R/L token in `unparsed_segments` plus `prescription.raw` rather than becoming bilateral. `selected_exercises` may resolve a candidate's `source_exercise_id` and canonical name when the match is unique after conservative normalization; unused selected exercises are never synthesized.
 
 ### ExercisePrescription
 
@@ -204,7 +217,7 @@ Allowed `parse_status` values:
 - `partial`
 - `raw`
 
-The original `raw` string is always preserved exactly.
+The original `raw` string is always preserved exactly for non-circuit prescriptions. A circuit exercise with no dosage uses an empty prescription (`raw: ""`) so the movement name is not duplicated as the dose; the complete circuit text remains on `raw_instructions`.
 
 Structured prescription sub-shapes for this proof:
 
@@ -306,7 +319,7 @@ The function preserves empty positions through `highestPosition`, sorts same-day
 
 Returns the `prescription` object described above. Unknown text is preserved in `unparsed_segments`.
 
-### `parseCircuitChildren(rawText)`
+### `parseCircuitChildren(rawText, selectedExercises = [])`
 
 ```js
 {
@@ -315,6 +328,7 @@ Returns the `prescription` object described above. Unknown text is preserved in 
       "source_line_number": 1,
       "raw": "5 Pushups",
       "source_name": "Pushups",
+      "source_exercise_id": null,
       "prescription": {}
     }
   ],
@@ -322,7 +336,7 @@ Returns the `prescription` object described above. Unknown text is preserved in 
 }
 ```
 
-The function produces candidates only. It does not assign Durability Movement IDs.
+The function produces candidates only. It does not assign Durability Movement IDs. Protocol/instruction lines are skipped, including duration-prefixed AMRAP/RFT headers, clocked station lines, and max-reps time caps. Leading and trailing distance, duration, and `#` load suffixes are stripped before matching `selected_exercises`. Individual R/L count prefixes are not treated as per-side. `selected_exercises` is optional identity evidence, not an authoritative child list.
 
 ### `translateTrueCoachProgram(source)`
 

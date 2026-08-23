@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { attachRoundedDragPreview } from "../../../lib/roundedDragPreview";
 import { C } from "../../../lib/theme";
 
 const TABS = [
@@ -26,6 +27,31 @@ function previewLines(item, tab) {
   }
   const names = (item.blocks || []).map((b) => b.name).filter(Boolean);
   return names;
+}
+
+/**
+ * Keep the backend's complete result set, but make a coach's intended match
+ * usable: exact movement name, then names beginning with the query, then the
+ * remaining substring matches. TrueCoach variants remain distinct records.
+ */
+export function rankExerciseMatches(exercises, search) {
+  const query = String(search ?? "").trim().toLocaleLowerCase();
+  if (!query) return exercises;
+
+  function rank(exercise) {
+    const name = String(exercise?.name ?? "").trim().toLocaleLowerCase();
+    if (name === query) return 0;
+    if (name.startsWith(query)) return 1;
+    return 2;
+  }
+
+  return [...exercises].sort((a, b) => {
+    const rankDifference = rank(a) - rank(b);
+    if (rankDifference !== 0) return rankDifference;
+    const nameDifference = String(a?.name ?? "").localeCompare(String(b?.name ?? ""));
+    if (nameDifference !== 0) return nameDifference;
+    return Number(a?.movement_id ?? 0) - Number(b?.movement_id ?? 0);
+  });
 }
 
 function InspectIcon() {
@@ -64,6 +90,7 @@ function LibraryCard({ item, tab, selected, onSelect, onDragStart, onInspect }) 
       onDragStart={(e) => {
         dragged.current = true;
         e.currentTarget.style.cursor = "grabbing";
+        attachRoundedDragPreview(e, { radius: C.radiusSm });
         onDragStart?.(e, item, tab);
       }}
       onDragEnd={(e) => {
@@ -90,6 +117,7 @@ function LibraryCard({ item, tab, selected, onSelect, onDragStart, onInspect }) 
         width: "100%",
         padding: 10,
         borderRadius: C.radiusSm,
+        overflow: "hidden",
         border: `1px solid ${selected ? meta.color : C.border}`,
         background: selected ? `${meta.color}12` : C.surface,
         marginBottom: 8,
@@ -209,7 +237,11 @@ export default function ProgramComponentLibrary({
   loading = false,
 }) {
   const items =
-    tab === "exercises" ? exercises : tab === "blocks" ? blocks : workouts;
+    tab === "exercises"
+      ? rankExerciseMatches(exercises, search)
+      : tab === "blocks"
+        ? blocks
+        : workouts;
 
   return (
     <aside

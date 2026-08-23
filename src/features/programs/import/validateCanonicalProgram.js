@@ -111,6 +111,15 @@ export function validateCanonicalProgram(source, canonical) {
           "Circuit raw instructions do not exactly match the source WorkoutItem info.",
         ));
       }
+      if (sourceItem && (component.source_name ?? "") !== (sourceItem.name ?? "")) {
+        issues.push(importIssue(
+          "CIRCUIT_SOURCE_NAME_MISMATCH",
+          "error",
+          "workout_item",
+          circuitId,
+          "Circuit source_name does not match the source WorkoutItem name.",
+        ));
+      }
       return;
     }
 

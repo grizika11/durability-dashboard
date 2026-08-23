@@ -27,6 +27,20 @@ function originLabel(origin) {
 }
 
 function NumericField({ label, value, onChange, placeholder }) {
+  const committedText = value == null ? "" : String(value);
+  const [text, setText] = useState(committedText);
+
+  useEffect(() => {
+    setText(committedText);
+  }, [committedText]);
+
+  function restoreIfInvalid() {
+    const numeric = Number(text);
+    if (text === "" || !Number.isFinite(numeric) || numeric < 0) {
+      setText(committedText);
+    }
+  }
+
   return (
     <label style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 72 }}>
       <span style={{ fontSize: 11, color: C.sub, fontWeight: 600 }}>{label}</span>
@@ -34,9 +48,22 @@ function NumericField({ label, value, onChange, placeholder }) {
         type="number"
         min={0}
         step={1}
-        value={value ?? ""}
+        value={text}
         placeholder={placeholder}
-        onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))}
+        onChange={(e) => {
+          const next = e.target.value;
+          setText(next);
+          if (next === "") return;
+          const numeric = Number(next);
+          if (Number.isFinite(numeric) && numeric >= 0) onChange(numeric);
+        }}
+        onBlur={restoreIfInvalid}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
         style={{ ...fieldInputStyle, padding: "6px 8px" }}
       />
     </label>
@@ -122,12 +149,20 @@ export default function ComponentDetailModal({
   const narrow = useIsNarrow();
   const panelRef = useRef(null);
   const previouslyFocused = useRef(null);
+  const onCloseRef = useRef(onClose);
   const listRef = useRef(null);
   const [dragFrom, setDragFrom] = useState(null);
   const [insertAt, setInsertAt] = useState(null);
+  const instanceId = instance?.instance_id ?? null;
 
+  onCloseRef.current = onClose;
+
+  // Trap/restore focus only when the modal opens, closes, or switches
+  // instances. `instance` is a new object on every name/rx keystroke, and
+  // `onClose` is an inline lambda from the parent — depending on either
+  // re-runs this effect and steals focus onto the first focusable (Close).
   useEffect(() => {
-    if (!instance) return undefined;
+    if (!instanceId) return undefined;
     previouslyFocused.current = document.activeElement;
     const focusable = panelRef.current?.querySelector(
       'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
@@ -137,7 +172,7 @@ export default function ComponentDetailModal({
     function onKeyDown(e) {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose?.();
+        onCloseRef.current?.();
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -146,7 +181,7 @@ export default function ComponentDetailModal({
       const prev = previouslyFocused.current;
       if (prev && typeof prev.focus === "function") prev.focus();
     };
-  }, [instance, onClose]);
+  }, [instanceId]);
 
   if (!instance) return null;
 
@@ -245,6 +280,7 @@ export default function ComponentDetailModal({
               Name
             </div>
             <input
+              aria-label="Component name"
               value={instance.name || ""}
               onChange={(e) => onRename?.(e.target.value)}
               style={fieldInputStyle}

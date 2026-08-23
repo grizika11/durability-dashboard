@@ -1,0 +1,92 @@
+{
+  "format_version": 1,
+  "source": {
+    "system": "truecoach",
+    "program_id": "program-circuit-1",
+    "program_name": "Circuit Regression"
+  },
+  "program": {
+    "source_id": "program-circuit-1",
+    "name": "Circuit Regression",
+    "description": null,
+    "duration_days": 1,
+    "days": [
+      {
+        "day_number": 1,
+        "day_type": "training",
+        "workouts": [
+          {
+            "source_id": "workout-1",
+            "title": "Bodyweight Day 8",
+            "order_within_day": 1,
+            "rest_day": false,
+            "rest_day_instructions": "",
+            "warmup": null,
+            "warmup_selected_exercises": [],
+            "cooldown": null,
+            "cooldown_selected_exercises": [],
+            "hidden": false,
+            "components": [
+              {
+                "type": "circuit",
+                "position": 1,
+                "source_item_ids": ["item-1"],
+                "source_name": "Sit-Up + Double Under",
+                "raw_instructions": "50-40-30-20-10\nSit-Up\nDouble Under*\n\n*sub 1x tuck jumps or 2x  jumping jacks",
+                "exercise_prescriptions": [
+                  {
+                    "source_item_id": "item-1",
+                    "source_line_number": 2,
+                    "source_exercise_id": "2078",
+                    "source_name": "Sit-Up",
+                    "position": 1,
+                    "prescription": {
+                      "raw": "",
+                      "parse_status": "raw",
+                      "sets": null,
+                      "target": null,
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": null,
+                      "equipment_setup": null,
+                      "unparsed_segments": []
+                    }
+                  },
+                  {
+                    "source_item_id": "item-1",
+                    "source_line_number": 3,
+                    "source_exercise_id": "11447",
+                    "source_name": "Double Unders",
+                    "position": 2,
+                    "prescription": {
+                      "raw": "",
+                      "parse_status": "raw",
+                      "sets": null,
+                      "target": null,
+                      "side": null,
+                      "load": null,
+                      "tempo": null,
+                      "rest": null,
+                      "cues": null,
+                      "equipment_setup": null,
+                      "unparsed_segments": []
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "issues": [],
+  "manifest": {
+    "source_workout_count": 1,
+    "source_item_count": 1,
+    "canonical_workout_count": 1,
+    "canonical_prescription_count": 2
+  }
+}

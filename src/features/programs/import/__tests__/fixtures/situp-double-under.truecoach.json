@@ -1,0 +1,42 @@
+{
+  "program": {
+    "id": "program-circuit-1",
+    "name": "Circuit Regression",
+    "description": null,
+    "highest_position": 1,
+    "workout_ids": ["workout-1"]
+  },
+  "workouts": [
+    {
+      "id": "workout-1",
+      "program_id": "program-circuit-1",
+      "title": "Bodyweight Day 8",
+      "rest_day": false,
+      "rest_day_instructions": "",
+      "warmup": null,
+      "warmup_selected_exercises": [],
+      "cooldown": null,
+      "cooldown_selected_exercises": [],
+      "position": 1,
+      "order": 1,
+      "hidden": false,
+      "workout_item_ids": ["item-1"]
+    }
+  ],
+  "workout_items": [
+    {
+      "id": "item-1",
+      "workout_id": "workout-1",
+      "position": 1,
+      "linked": false,
+      "is_circuit": true,
+      "name": "Sit-Up + Double Under",
+      "info": "50-40-30-20-10\nSit-Up\nDouble Under*\n\n*sub 1x tuck jumps or 2x  jumping jacks",
+      "selected_exercises": [
+        { "id": 2078, "name": "Sit-Up" },
+        { "id": 11447, "name": "Double Unders" }
+      ]
+    }
+  ],
+  "exercises": []
+}

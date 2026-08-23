@@ -430,6 +430,11 @@ export default function ProgramCalendarBuilder({ organization, initialDraftId, o
             ) {
               clean.restSeconds = patch.restSeconds;
             }
+            // Notes are intentionally independent of the numeric dose fields:
+            // an empty string removes an existing note in calendarDraftModel.
+            if (Object.prototype.hasOwnProperty.call(patch, "note")) {
+              clean.note = patch.note;
+            }
             if (!Object.keys(clean).length) return;
             setDraft(updateComponentItem(draft, instanceId, itemIndex, clean));
           }}

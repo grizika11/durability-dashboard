@@ -27,19 +27,56 @@ export function selectedAthleteIds(selection) {
   return Array.from(selection || []);
 }
 
-/** Preview scheduled dates for a relative 7-day program from Day 1. */
+/**
+ * Treat an HTML date input as a calendar date, never a local DateTime. This
+ * keeps the schedule stable for users east or west of UTC.
+ */
+function parseCalendarDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utc.getUTCFullYear() !== year
+    || utc.getUTCMonth() !== month - 1
+    || utc.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return utc;
+}
+
+export function todayCalendarDate(now = new Date()) {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** Preview scheduled dates for a relative program from Day 1. */
 export function previewSchedule(startDate, dayIndexes = [1, 2, 3, 4, 5, 6, 7]) {
-  if (!startDate) return [];
-  const base = new Date(`${startDate}T00:00:00`);
-  if (Number.isNaN(base.getTime())) return [];
+  const base = parseCalendarDate(startDate);
+  if (!base) return [];
   return dayIndexes.map((dayIndex) => {
     const d = new Date(base);
-    d.setDate(base.getDate() + (dayIndex - 1));
+    d.setUTCDate(base.getUTCDate() + (dayIndex - 1));
     return {
       day_index: dayIndex,
       scheduled_date: d.toISOString().slice(0, 10),
     };
   });
+}
+
+/** Read the additive catalog schedule contract with a safe legacy fallback. */
+export function workoutDayIndexesForProgram(program) {
+  const raw = program?.workout_day_indexes;
+  if (!Array.isArray(raw)) return [1, 2, 3, 4, 5, 6, 7];
+  const dayIndexes = [...new Set(raw.map(Number))]
+    .filter((dayIndex) => Number.isInteger(dayIndex) && dayIndex >= 1)
+    .sort((a, b) => a - b);
+  return dayIndexes;
 }
 
 /**

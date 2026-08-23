@@ -1,110 +1,148 @@
 # Durability Coaching Dashboard
 
-React-based coaching dashboard for viewing athlete movement assessments.
+React + Vite administration dashboard for the Durability iOS app. Organization
+administrators can manage athletes and teams, import TrueCoach programs, build
+multi-week calendars, publish frozen program copies, and assign them to
+athletes.
 
-## Quick Start
+The program builder is currently a **local vertical slice**. Its database
+tables and RPCs are installed by the sibling `DurabilityPilot` repository; they
+have not been deployed to production.
+
+## Prerequisites
+
+- Node.js 22 and npm (`.nvmrc` pins the supported major; the current test stack requires Node 20.19+)
+- Docker Desktop, running
+- Supabase CLI
+- PostgreSQL command-line tools (`psql` and `pg_dump`)
+- The sibling repositories checked out beside each other:
+
+```text
+durability/
+├── durability-dashboard/
+└── DurabilityPilot/
+```
+
+## Full local setup
+
+The backend bootstrap rebuilds the local Supabase database. It deletes existing
+local imports, drafts, programs, and test data. All database writes are local.
+If its schema snapshot is missing—or `--refresh-snapshot` is supplied—it uses
+production credentials only for schema-only reads before rebuilding locally.
 
 ```bash
-# Install dependencies
-npm install
+cd ../DurabilityPilot
+./supabase/local-bootstrap.sh
+```
 
-# Start dev server
-npm run dev
+The script starts Supabase in Docker, restores the pinned production-shaped
+schema, applies the roster and program overlays, creates `Test Org`, and seeds:
 
-# Build for production
+- Administrator: `admin@test.local` / `test-password-1234`
+- Athlete: `athlete@test.local` / `test-password-1234`
+
+Start the dashboard against that local stack:
+
+```bash
+cd ../durability-dashboard
+npm ci
+source ../DurabilityPilot/supabase/local/status.env
+VITE_SUPABASE_URL="$API_URL" VITE_SUPABASE_ANON_KEY="$ANON_KEY" npm run dev
+```
+
+Open the Vite URL printed in the terminal and sign in as the seeded
+administrator.
+
+### Required bootstrap artifacts
+
+`supabase/local-bootstrap.sh` expects these files in `DurabilityPilot`:
+
+```text
+supabase/local/prod_schema_snapshot.sql
+supabase/local/auth_user_triggers.sql
+```
+
+They are intentionally ignored by Git. A successor therefore needs either:
+
+1. a secure handoff of those schema-only files; or
+2. production read credentials in `supabase/remote.env`, followed by:
+
+```bash
+./supabase/local-bootstrap.sh --refresh-snapshot
+```
+
+The refresh option performs schema-only reads from production and then resets
+only the local Docker database.
+
+## Importing Tim's TrueCoach corpus
+
+The complete TrueCoach corpus is private source data and is not committed to
+this repository. Obtain `truecoach-corpus.json` through the project handoff,
+then use **Programs → Imported Programs → Import TrueCoach JSON**.
+
+The importer validates the entire corpus before writing any program. A clean
+local import currently contains 48 programs. Existing imports with the same
+source identity are idempotent; changed source content requires an intentional
+delete and reimport.
+
+Capture and parsing utilities are documented in
+[`scripts/README.md`](scripts/README.md).
+
+## Verification
+
+Dashboard:
+
+```bash
+npm test
 npm run build
 ```
 
-## Demo Access
+Backend import and builder contracts:
 
-Sign in with a Supabase organization administrator account using a password or email code.
+```bash
+cd ../DurabilityPilot
+source supabase/local/local-test.env
+npx -y deno test --allow-net --allow-env --allow-read \
+  supabase/functions/program-import/test/
+npx -y deno test --allow-net --allow-env --allow-read --allow-run=psql \
+  supabase/functions/program-builder/test/
+```
 
-## Features
+Current source contains 289 dashboard tests, 6 import integration tests, and 33
+builder integration tests. The dashboard suite/build and backend test
+type-checking were verified on 2026-08-23; run the Deno integration suites after
+applying the edited overlays to a disposable local database.
 
-- **Athletes List**: View all athletes with scores, filters, and search
-- **Athlete Detail**: Full assessment breakdown with Durability Score, super metrics, body regions, and focus areas
-- **Team Analytics**: Team comparisons, risk distribution, and body region analysis
-- **Progress Tracking**: Baseline vs current comparison, assessment history
+## Production boundary
 
-## Tech Stack
+Do not apply the files under `DurabilityPilot/supabase/local/` directly to
+production. They are local overlays, not forward-only migrations, and the
+calendar overlay intentionally clears local drafts when reapplied. Production
+deployment requires reviewed migration files, a staging rehearsal, and a
+pilot-org smoke test.
+
+Start with [`STEPH_HANDOFF.md`](STEPH_HANDOFF.md) for the cross-repository
+status, production blockers, reading order, and transfer checklist. The deep
+backend contract lives in
+`DurabilityPilot/PROGRAM_CALENDAR_BUILDER_CLAUDE_HANDOFF.md`.
+
+## Application configuration
+
+The dashboard requires:
+
+```text
+VITE_SUPABASE_URL
+VITE_SUPABASE_ANON_KEY
+```
+
+The anon key is browser-visible by design. Never put a Supabase service-role
+key in the dashboard or any other client bundle.
+
+## Main technologies
 
 - React 18
-- React Router 6
-- Vite
-- CSS (custom design system matching mydurability.ai)
-
-## Project Structure
-
-```
-src/
-├── components/
-│   └── Layout.jsx          # Main layout with sidebar
-├── pages/
-│   ├── Login.jsx           # Auth gate
-│   ├── Dashboard.jsx       # Athletes list
-│   ├── AthleteDetail.jsx   # Individual athlete view
-│   └── TeamAnalytics.jsx   # Team overview
-├── data/
-│   └── mockData.js         # Mock athlete data
-├── lib/
-│   └── supabase.js         # Supabase client (stub)
-├── App.jsx                 # Routes and auth context
-├── main.jsx                # Entry point
-└── index.css               # Global styles
-```
-
-## Deploying
-
-### Vercel (Recommended)
-
-1. Push to GitHub
-2. Import project in Vercel
-3. Set root directory to `/dashboard` (if in monorepo)
-4. Deploy
-
-### Netlify
-
-1. Build command: `npm run build`
-2. Publish directory: `dist`
-
-### Custom domain
-
-Point `app.mydurability.ai` to your deployment.
-
-## Supabase Integration
-
-When ready to connect to real data:
-
-1. Install Supabase client:
-   ```bash
-   npm install @supabase/supabase-js
-   ```
-
-2. Create `.env`:
-   ```
-   VITE_SUPABASE_URL=your-project-url
-   VITE_SUPABASE_ANON_KEY=your-anon-key
-   ```
-
-3. Uncomment the code in `src/services/supabase.js`
-
-4. Update `App.jsx` to use Supabase Auth instead of demo password
-
-5. Update pages to fetch from Supabase instead of mock data
-
-## Data Model
-
-### Super Metrics (5)
-- Range of Motion (ROM)
-- Flexibility (Flex)
-- Mobility (Mob)
-- Functional Strength (FS)
-- Asymmetry (Asym)
-
-### Body Regions (10)
-- Neck, Shoulders, Upper Back, Lower Back, Hips
-- Glutes, Quadriceps, Hamstrings, Knees, Ankles
-
-### Movements (7)
-- Overhead Squat, Forward Fold, Push-Up, Forward Lunge
-- Shoulder Abduction, Shoulder Flexion, Back Extension
+- Vite 5
+- Supabase
+- SheetJS
+- Recharts
+- Vitest

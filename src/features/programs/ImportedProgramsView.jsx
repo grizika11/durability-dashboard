@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { C, sc, sf } from "../../lib/theme";
-import { translateTrueCoachProgram } from "./import/translateTrueCoachProgram";
+import { importTrueCoachProgramBatch } from "./batchImportService";
+import {
+  formatImportFailure,
+  formatImportProgress,
+  formatImportSuccess,
+} from "./import/importOutcome";
+import { prepareTrueCoachImportDocument } from "./import/prepareTrueCoachImport";
 import {
   fetchImportedProgram,
-  importTrueCoachProgram,
   listImportedPrograms,
 } from "./programService";
 import ProgramImportView from "./builder/ProgramImportView";
@@ -43,6 +48,7 @@ export default function ImportedProgramsView({ organization }) {
   const [programs, setPrograms] = useState([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState(null);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
   const [selectedId, setSelectedId] = useState(readSavedProgramId);
@@ -110,6 +116,7 @@ export default function ImportedProgramsView({ organization }) {
     if (!file || !organizationId) return;
 
     setImporting(true);
+    setImportProgress(null);
     setError(null);
     setSuccess(null);
     try {
@@ -121,25 +128,34 @@ export default function ImportedProgramsView({ organization }) {
         throw new Error("File is not valid JSON.");
       }
 
-      const canonical = translateTrueCoachProgram(source);
-      const errors = (canonical.issues || []).filter((i) => i.severity === "error");
-      if (errors.length) {
-        throw new Error(
-          `Import blocked: ${errors.length} parse error${errors.length === 1 ? "" : "s"} (e.g. ${errors[0].message}).`,
-        );
+      const prepared = prepareTrueCoachImportDocument(source);
+      const outcome = await importTrueCoachProgramBatch(
+        prepared.entries,
+        organizationId,
+        {
+          onProgress: (event) => {
+            if (event.status === "start") setImportProgress(event);
+          },
+        },
+      );
+
+      await refreshList();
+
+      if (!outcome.ok) {
+        setError(formatImportFailure({ prepared, outcome }));
+        return;
       }
 
-      const result = await importTrueCoachProgram(canonical, organizationId);
-      const label = result.no_op
-        ? "Program already imported — opened existing copy."
-        : "Program imported successfully.";
-      setSuccess(label);
-      await refreshList();
-      await openProgram(result.program_id);
+      setSuccess(formatImportSuccess({ prepared, outcome }));
+      if (prepared.kind === "single") {
+        const programId = outcome.results[0]?.program_id;
+        if (programId != null) await openProgram(programId);
+      }
     } catch (e) {
       setError(e.message || "Import failed");
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -179,7 +195,7 @@ export default function ImportedProgramsView({ organization }) {
         <div>
           <h2 style={{ fontSize: 22, fontWeight: 800, color: C.ink, margin: 0 }}>Programs</h2>
           <p style={{ margin: "4px 0 0", fontSize: 13, color: C.sub }}>
-            Import Tim&apos;s TrueCoach JSON and open the database-backed program.
+            Import a single source program or a full JSON corpus, then open the database-backed copy.
           </p>
         </div>
         <div>
@@ -207,7 +223,7 @@ export default function ImportedProgramsView({ organization }) {
               opacity: !organizationId || importing ? 0.6 : 1,
             }}
           >
-            {importing ? "Importing…" : "Import TrueCoach JSON"}
+            {importing ? formatImportProgress(importProgress) : "Import Source JSON"}
           </button>
         </div>
       </div>
@@ -229,7 +245,7 @@ export default function ImportedProgramsView({ organization }) {
         )}
         {!loading && programs.length === 0 && (
           <div style={{ padding: 28, color: C.muted, fontSize: 13 }}>
-            No imported programs yet. Choose a sanitized TrueCoach JSON export to get started.
+            No imported programs yet. Choose a sanitized source JSON export to get started.
           </div>
         )}
         {!loading && programs.length > 0 && (

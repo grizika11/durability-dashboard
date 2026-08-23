@@ -19,6 +19,7 @@ const draftWithComponent = addComponentToDay(
 
 const mockSave = vi.fn(async () => ({ draft_id: 10, version: 2 }));
 const mockSetDraft = vi.fn();
+let calendarProps;
 
 vi.mock("../useCalendarDraft", () => ({
   useCalendarDraft: () => ({
@@ -54,7 +55,10 @@ vi.mock("../ProgramComponentLibrary", () => ({
 }));
 
 vi.mock("../ProgramCalendar", () => ({
-  default: () => createElement("div", { "data-testid": "calendar" }),
+  default: (props) => {
+    calendarProps = props;
+    return createElement("div", { "data-testid": "calendar" });
+  },
 }));
 
 vi.mock("../LibraryDetailModal", () => ({
@@ -74,6 +78,20 @@ function render(ui) {
 describe("ProgramCalendarBuilder publish success", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    calendarProps = null;
+  });
+
+  it("keeps a coach-note patch when routing component edits into the draft model", () => {
+    render(createElement(ProgramCalendarBuilder, { organization }));
+
+    const instance = draftWithComponent.days[0].component_instances[0];
+    calendarProps.onUpdateComponentItem(instance.instance_id, 0, {
+      note: " Keep ribs down ",
+    });
+
+    expect(mockSetDraft).toHaveBeenCalledOnce();
+    expect(mockSetDraft.mock.calls[0][0].days[0].component_instances[0].items[0].prescription.note)
+      .toBe("Keep ribs down");
   });
 
   it("renders Assign to athletes button when onAssignProgram is provided and invokes it with program id", async () => {

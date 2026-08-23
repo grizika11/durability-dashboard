@@ -7,7 +7,9 @@ import {
   selectAllAthletes,
   selectedAthleteIds,
   selectionCount,
+  todayCalendarDate,
   toggleAthlete,
+  workoutDayIndexesForProgram,
 } from "./assignmentModel";
 import { assignCopy, athleteDisplayName } from "./assignLabels";
 
@@ -24,7 +26,7 @@ export function useProgramAssign({ organization, athletes, initialProgramId }) {
   const [programId, setProgramId] = useState(
     initialProgramId != null ? String(initialProgramId) : "",
   );
-  const [startDate, setStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [startDate, setStartDate] = useState(() => todayCalendarDate());
   const [selection, setSelection] = useState(() => clearSelection());
   const [results, setResults] = useState(null);
   const [error, setError] = useState(null);
@@ -38,7 +40,10 @@ export function useProgramAssign({ organization, athletes, initialProgramId }) {
   );
   const athleteList = athletes || [];
   const athleteIds = athleteList.map((a) => a.id);
-  const schedulePreview = previewSchedule(startDate, [1, 2, 3, 4, 5, 6, 7]);
+  const schedulePreview = previewSchedule(
+    startDate,
+    workoutDayIndexesForProgram(selectedProgram),
+  );
   const groupedResults = results ? groupAssignmentResults(results.results || []) : null;
   const selectedCount = selectionCount(selection);
 

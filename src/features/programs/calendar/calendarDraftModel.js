@@ -838,6 +838,30 @@ export function formatPrescriptionSummary(prescription) {
   return rest != null ? `${core} · ${rest}s rest` : core;
 }
 
+function normalizeSummaryText(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/[*×x]/g, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Item-row dose summary. Returns null when the formatted prescription is
+ * only a restatement of the movement name, so the calendar does not repeat
+ * "Sit-Up" under "Sit-Up". Legitimate doses (3×10, duration, distance,
+ * coaching instructions) are left intact.
+ */
+export function itemPrescriptionSummary(item) {
+  const summary = formatPrescriptionSummary(item?.prescription);
+  if (!summary) return null;
+  const name = item?.movement_name;
+  if (!name) return summary;
+  if (normalizeSummaryText(summary) === normalizeSummaryText(name)) return null;
+  return summary;
+}
+
 export function removeComponentItem(draft, instanceId, itemIndex) {
   const next = cloneDraft(draft);
   const inst = findInstance(next, instanceId);

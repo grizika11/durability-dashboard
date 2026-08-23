@@ -24,6 +24,7 @@ import {
   setDayWorkoutTitle,
   setDraftName,
   formatPrescriptionSummary,
+  itemPrescriptionSummary,
   groupContextAt,
   groupDayInstances,
   isEditablePrescription,
@@ -973,6 +974,43 @@ describe("calendarDraftModel v2", () => {
     it("returns null for missing prescriptions", () => {
       expect(formatPrescriptionSummary(null)).toBeNull();
       expect(formatPrescriptionSummary(undefined)).toBeNull();
+    });
+  });
+
+  describe("itemPrescriptionSummary", () => {
+    it("hides a summary that only restates the movement name", () => {
+      expect(itemPrescriptionSummary({
+        movement_name: "Sit-Up",
+        prescription: { raw: "Sit-Up", parse_status: "raw" },
+      })).toBeNull();
+      expect(itemPrescriptionSummary({
+        movement_name: "Sit-Up",
+        prescription: { raw: "sit up*", parse_status: "raw" },
+      })).toBeNull();
+    });
+
+    it("keeps legitimate dose, duration, and coaching summaries", () => {
+      expect(itemPrescriptionSummary({
+        movement_name: "Back Squat",
+        prescription: DEFAULT_EXERCISE_PRESCRIPTION,
+      })).toBe("3×10 · 60s rest");
+      expect(itemPrescriptionSummary({
+        movement_name: "Wall Sit",
+        prescription: {
+          ...DEFAULT_EXERCISE_PRESCRIPTION,
+          sets: 2,
+          target: { kind: "duration", value: 45, unit: "s", nested: null },
+          rest: null,
+        },
+      })).toBe("2×45s");
+      expect(itemPrescriptionSummary({
+        movement_name: "Push-Up",
+        prescription: {
+          ...DEFAULT_EXERCISE_PRESCRIPTION,
+          raw: "3x(10+10+10) rest-pause",
+          target: { kind: "reps", value: null, unit: null, nested: { count: 3 } },
+        },
+      })).toBe("3x(10+10+10) rest-pause");
     });
   });
 

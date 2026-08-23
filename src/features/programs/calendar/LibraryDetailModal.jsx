@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { C } from "../../../lib/theme";
 import { secondaryButtonStyle } from "../programStyles";
-import { formatPrescriptionSummary } from "./calendarDraftModel";
+import { itemPrescriptionSummary } from "./calendarDraftModel";
 
 function useIsNarrow(breakpoint = 720) {
   const [narrow, setNarrow] = useState(() =>
@@ -45,7 +45,7 @@ function renderPrescriptionSummary(summary) {
 }
 
 function ExerciseRow({ item, index, isLast }) {
-  const summary = formatPrescriptionSummary(item.prescription);
+  const summary = itemPrescriptionSummary(item);
   return (
     <div
       style={{

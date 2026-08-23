@@ -29,19 +29,24 @@ function canonicalComponent(structuralComponent) {
 
   if (structuralComponent.type === "circuit") {
     const circuitItem = sourceItems[0] || {};
-    const parsed = parseCircuitChildren(circuitItem.info ?? "");
+    const rawInstructions = circuitItem.info ?? "";
+    const parsed = parseCircuitChildren(
+      rawInstructions,
+      circuitItem.selected_exercises,
+    );
     return {
       component: {
         type: "circuit",
         position: structuralComponent.position,
         source_item_ids: structuralComponent.source_item_ids,
-        raw_instructions: circuitItem.info ?? "",
-        exercise_prescriptions: parsed.children.map((child) => ({
+        source_name: circuitItem.name ?? "",
+        raw_instructions: rawInstructions,
+        exercise_prescriptions: parsed.children.map((child, index) => ({
           source_item_id: sourceId(circuitItem.id),
           source_line_number: child.source_line_number,
-          source_exercise_id: null,
+          source_exercise_id: sourceId(child.source_exercise_id),
           source_name: child.source_name,
-          position: child.source_line_number,
+          position: index + 1,
           prescription: child.prescription,
         })),
       },

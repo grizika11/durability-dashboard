@@ -8,7 +8,9 @@ import {
   selectAllAthletes,
   selectionCount,
   selectedAthleteIds,
+  todayCalendarDate,
   toggleAthlete,
+  workoutDayIndexesForProgram,
 } from "../assignmentModel";
 
 describe("assignmentModel", () => {
@@ -29,6 +31,32 @@ describe("assignmentModel", () => {
       { day_index: 1, scheduled_date: "2026-08-10" },
       { day_index: 3, scheduled_date: "2026-08-12" },
     ]);
+  });
+
+  it("keeps calendar-date previews stable outside UTC", () => {
+    expect(previewSchedule("2026-08-10", [1, 3])).toEqual([
+      { day_index: 1, scheduled_date: "2026-08-10" },
+      { day_index: 3, scheduled_date: "2026-08-12" },
+    ]);
+    expect(previewSchedule("2026-02-30", [1])).toEqual([]);
+  });
+
+  it("uses the catalog's sparse absolute workout days when available", () => {
+    expect(workoutDayIndexesForProgram({ workout_day_indexes: [12, 1, 12, 5] })).toEqual([
+      1, 5, 12,
+    ]);
+    expect(previewSchedule("2026-08-10", workoutDayIndexesForProgram({
+      workout_day_indexes: [5, 12],
+    }))).toEqual([
+      { day_index: 5, scheduled_date: "2026-08-14" },
+      { day_index: 12, scheduled_date: "2026-08-21" },
+    ]);
+    expect(workoutDayIndexesForProgram({ workout_day_indexes: [] })).toEqual([]);
+    expect(workoutDayIndexesForProgram({})).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("uses the local calendar day for the assignment default", () => {
+    expect(todayCalendarDate(new Date(2026, 7, 10, 23, 30))).toBe("2026-08-10");
   });
 
   it("buckets mixed RPC outcomes", () => {

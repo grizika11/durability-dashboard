@@ -37,6 +37,10 @@ export function useCalendarDraft(organizationId, initialDraftId) {
   // Keep a ref so keyboard handler always sees the latest stacks/draft.
   const historyRef = useRef({ draft, past, future });
   historyRef.current = { draft, past, future };
+  // A save can finish after the coach makes another edit. The async callback
+  // must compare against the current draft, not its render-time closure.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   const currentFingerprint = useMemo(
     () => draftFingerprint(serializeDraft(draft)),
@@ -55,6 +59,7 @@ export function useCalendarDraft(organizationId, initialDraftId) {
 
   const applyServerDraft = useCallback((row) => {
     const payload = row?.draft_payload ?? createBlankDraft("Untitled week");
+    draftRef.current = payload;
     setDraftState(payload);
     setDraftId(row?.draft_id ?? null);
     setVersion(row?.version ?? null);
@@ -64,9 +69,16 @@ export function useCalendarDraft(organizationId, initialDraftId) {
     setFuture([]);
   }, []);
 
+  const applyServerMetadata = useCallback((row, fingerprint) => {
+    setDraftId(row?.draft_id ?? null);
+    setVersion(row?.version ?? null);
+    setSavedFingerprint(fingerprint ?? null);
+  }, []);
+
   const setDraft = useCallback((nextDraft) => {
     setDraftState((current) => {
       const resolved = typeof nextDraft === "function" ? nextDraft(current) : nextDraft;
+      draftRef.current = resolved;
       setPast((prev) => {
         const stacked = [...prev, current];
         return stacked.length > HISTORY_CAP ? stacked.slice(-HISTORY_CAP) : stacked;
@@ -82,6 +94,7 @@ export function useCalendarDraft(organizationId, initialDraftId) {
     const previous = pastStack[pastStack.length - 1];
     setPast(pastStack.slice(0, -1));
     setFuture((f) => [current, ...f].slice(0, HISTORY_CAP));
+    draftRef.current = previous;
     setDraftState(previous);
   }, []);
 
@@ -94,6 +107,7 @@ export function useCalendarDraft(organizationId, initialDraftId) {
       const stacked = [...p, current];
       return stacked.length > HISTORY_CAP ? stacked.slice(-HISTORY_CAP) : stacked;
     });
+    draftRef.current = next;
     setDraftState(next);
   }, []);
 
@@ -148,13 +162,18 @@ export function useCalendarDraft(organizationId, initialDraftId) {
     setError(null);
     try {
       const payload = serializeDraft(draft);
+      const submittedFingerprint = draftFingerprint(payload);
       let result;
       if (!draftId) {
-        result = await createProgramBuilderDraft(organizationId, payload.name);
+        const created = await createProgramBuilderDraft(organizationId, payload.name);
+        // Creation is already committed before the first payload save. Keep its
+        // identity even if that save fails, so retry updates this draft instead
+        // of creating an orphaned duplicate.
+        applyServerMetadata(created, null);
         result = await saveProgramBuilderDraft(
           organizationId,
-          result.draft_id,
-          result.version,
+          created.draft_id,
+          created.version,
           payload,
         );
       } else {
@@ -165,7 +184,15 @@ export function useCalendarDraft(organizationId, initialDraftId) {
           payload,
         );
       }
-      applyServerDraft(result);
+      const resultPayload = result?.draft_payload ?? payload;
+      const savedResultFingerprint = draftFingerprint(serializeDraft(resultPayload));
+      if (draftFingerprint(serializeDraft(draftRef.current)) === submittedFingerprint) {
+        applyServerDraft(result);
+      } else {
+        // Preserve edits made during the request, while recording the version
+        // and fingerprint of the payload that actually reached the server.
+        applyServerMetadata(result, savedResultFingerprint);
+      }
       return result;
     } catch (e) {
       setError(e);
@@ -173,7 +200,7 @@ export function useCalendarDraft(organizationId, initialDraftId) {
     } finally {
       setLoading(false);
     }
-  }, [organizationId, draft, draftId, version, applyServerDraft]);
+  }, [organizationId, draft, draftId, version, applyServerDraft, applyServerMetadata]);
 
   // Restore a specific draft when the dashboard asks for one; otherwise the
   // most recent editable draft (existing refresh-persistence behavior).

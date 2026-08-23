@@ -4,8 +4,8 @@ import ComponentDetailModal from "./ComponentDetailModal";
 import {
   DAY_COUNT,
   dayInWeek,
-  formatPrescriptionSummary,
   groupDayInstances,
+  itemPrescriptionSummary,
   weekCount,
 } from "./calendarDraftModel";
 
@@ -24,7 +24,7 @@ function typeBadge(componentType) {
 function pillMeta(instance) {
   const items = instance.items || [];
   if (items.length > 1) return `${items.length} exercises`;
-  const summary = formatPrescriptionSummary(items[0]?.prescription);
+  const summary = itemPrescriptionSummary(items[0]);
   return summary || "1 exercise";
 }
 
@@ -233,6 +233,8 @@ function ComponentPill({
   const expandable = isExpandableBlock(instance.component_type);
   const items = instance.items || [];
   const showItems = expandable && expanded;
+  const canRenameBlock =
+    instance.component_type !== "single" || instance.origin?.kind !== "exercise";
 
   function handleAbsorbDragOver(e) {
     if (!isAbsorbableDrag(e.dataTransfer)) return;
@@ -449,6 +451,12 @@ function ComponentPill({
           );
         })()}
       </div>
+      {canRenameBlock && (
+        <RenameButton
+          name={instance.name}
+          onClick={() => onOpen?.(instance.instance_id)}
+        />
+      )}
       {hover && <RemoveButton onClick={() => onRemove?.(instance.instance_id)} />}
     </div>
   );
@@ -472,7 +480,7 @@ function ComponentPill({
         }}
       >
         {items.map((item, itemIndex) => {
-          const summary = formatPrescriptionSummary(item.prescription);
+          const summary = itemPrescriptionSummary(item);
           const canRemoveItem = items.length > 1;
           return (
             <div key={`${item.movement_id}-${itemIndex}`}>
@@ -569,6 +577,51 @@ function RemoveButton({ onClick, label = "Remove", pad = "0 8px" }) {
       title={label}
     >
       ×
+    </button>
+  );
+}
+
+function RenameButton({ name, onClick }) {
+  const [hot, setHot] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={`Rename block ${name || "Component"}`}
+      title="Rename block"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick?.();
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+      onMouseEnter={() => setHot(true)}
+      onMouseLeave={() => setHot(false)}
+      style={{
+        border: "none",
+        background: hot ? C.bg : "transparent",
+        color: hot ? C.ink : C.muted,
+        cursor: "pointer",
+        padding: "0 7px",
+        borderRadius: 5,
+        flexShrink: 0,
+        display: "flex",
+        alignItems: "center",
+      }}
+    >
+      <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          d="M3 11.7 2.5 14l2.3-.5 7.8-7.8-1.8-1.8L3 11.7Z"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+        <path
+          d="m9.9 4.8 1.8 1.8"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+        />
+      </svg>
     </button>
   );
 }
